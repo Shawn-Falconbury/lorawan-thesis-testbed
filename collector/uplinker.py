@@ -12,7 +12,7 @@ BAUD = 19200
 INTERVAL = 30.0
 PAYLOAD = b"THESIS-BASE1"          # 12 bytes, fixed
 CHMASK = "00FF00000000000002"      # US915 sub-band 2
-LOGFILE = "$HOME/lora-collector/uplinker.log"
+LOGFILE = "$HOME/lorawan-thesis-testbed/collector/uplinker.log"
 assert len(PAYLOAD) == 12
 
 def log(msg):

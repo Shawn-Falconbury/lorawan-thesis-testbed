@@ -1,4 +1,27 @@
-venv/
-__pycache__/
-*.log
+# ============================================================
+#  SECRETS - real LoRaWAN OTAA root keys. NEVER commit these.
+# ============================================================
+**/secrets.h
+**/secrets/
+keys*.txt
+*.bak
 *.bak.*
+*.preextract
+
+# Python
+venv/
+pio-venv/
+__pycache__/
+*.pyc
+
+# PlatformIO build trees
+.pio/
+.pioenvs/
+.piolibdeps/
+
+# Logs and build artefacts
+*.log
+*.log.*
+*.bin
+*.elf
+*.hex

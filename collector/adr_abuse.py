@@ -28,7 +28,7 @@ PAYLOAD   = b"GREEDY"              # 6 bytes; fits DR0/SF10 (US915 DR0 app-paylo
 CHMASK    = "00FF00000000000002"  # US915 sub-band 2
 GREEDY_DR = 0                     # SF10/BW125 - slowest US915 uplink, max time-on-air
 BENIGN_DR = 3                     # SF7/BW125  - fleet baseline
-LOGFILE   = "$HOME/lora-collector/adr_abuse.log"
+LOGFILE   = "$HOME/lorawan-thesis-testbed/collector/adr_abuse.log"
 assert len(PAYLOAD) <= 11
 
 def log(msg):
