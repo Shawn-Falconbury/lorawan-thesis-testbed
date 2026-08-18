@@ -1,0 +1,23 @@
+# LoRaWAN thesis testbed - stable device symlinks.
+#
+# ttyACM* numbering is assigned in plug order and changes on every replug, so
+# drivers must never target it directly. These rules bind each node to a fixed
+# name keyed on its USB serial.
+#
+# Find your own serials:
+#   udevadm info -q property -n /dev/ttyACM0 | grep ID_SERIAL_SHORT
+#
+# Install:
+#   sudo cp 70-lorawan-nodes.rules /etc/udev/rules.d/
+#   sudo udevadm control --reload-rules
+#   sudo udevadm trigger --subsystem-match=tty --action=change
+#
+# MODE/GROUP let a non-root service account in "dialout" open the ports.
+
+# STM32 B-L072Z-LRWAN1 - ST-LINK/V2.1 virtual COM port (interface if02)
+SUBSYSTEM=="tty", ATTRS{idVendor}=="0483", ATTRS{idProduct}=="374b", ATTRS{serial}=="REPLACE_WITH_NODE1_STLINK_SERIAL", SYMLINK+="lora-stm32-a", MODE="0660", GROUP="dialout"
+SUBSYSTEM=="tty", ATTRS{idVendor}=="0483", ATTRS{idProduct}=="374b", ATTRS{serial}=="REPLACE_WITH_NODE2_STLINK_SERIAL", SYMLINK+="lora-stm32-b", MODE="0660", GROUP="dialout"
+
+# LILYGO T3 v1.6 - CH9102/CH343 USB-serial bridge
+SUBSYSTEM=="tty", ATTRS{idVendor}=="1a86", ATTRS{idProduct}=="55d4", ATTRS{serial}=="REPLACE_WITH_LILYGO_A_SERIAL", SYMLINK+="lora-lilygo-a", MODE="0660", GROUP="dialout"
+SUBSYSTEM=="tty", ATTRS{idVendor}=="1a86", ATTRS{idProduct}=="55d4", ATTRS{serial}=="REPLACE_WITH_LILYGO_B_SERIAL", SYMLINK+="lora-lilygo-b", MODE="0660", GROUP="dialout"

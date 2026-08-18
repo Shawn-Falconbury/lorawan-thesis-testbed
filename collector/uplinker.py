@@ -7,12 +7,12 @@ successful join, because an OTAA join resets the data rate to the US915
 region default (DR0/SF10)."""
 import serial, time, os, datetime
 
-PORT = "/dev/lora-stm32-a"
+PORT = "/dev/lora-stm32-a"       # udev symlink -- see udev/70-lorawan-nodes.rules.example
 BAUD = 19200
 INTERVAL = 30.0
 PAYLOAD = b"THESIS-BASE1"          # 12 bytes, fixed
 CHMASK = "00FF00000000000002"      # US915 sub-band 2
-LOGFILE = "$HOME/lorawan-thesis-testbed/collector/uplinker.log"
+LOGFILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "uplinker.log")
 assert len(PAYLOAD) == 12
 
 def log(msg):
