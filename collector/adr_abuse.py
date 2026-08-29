@@ -42,6 +42,7 @@ UPLINKS   = 20                      # per episode; burst lands in the first ~2, 
 PAYLOAD   = b"THESIS02"             # 8 B - see PAYLOAD PARITY note below
 CHMASK    = "00FF00000000000002"    # US915 sub-band 2
 BENIGN_DR = 3
+BENIGN_RFPOWER = "0,0"              # parked TX-power index; restored conditionally (DEC-018)
 HERE      = os.path.dirname(os.path.abspath(__file__))
 LOGFILE   = os.path.join(HERE, "adr_abuse.log")
 GTFILE    = os.path.join(HERE, "adr_abuse_groundtruth.jsonl")
@@ -91,10 +92,19 @@ def devaddr(p):
     return None
 
 def measure(p):
-    """Ground truth is what the modem REPORTS, never what we asked for (DEC-010)."""
-    return {"defy": val(cmd(p, "AT$ADRDEFY?")),
-            "adr":  val(cmd(p, "AT+ADR?")),
-            "dr":   val(cmd(p, "AT+DR?"))}
+    """Ground truth is what the modem REPORTS, never what we asked for (DEC-010).
+
+    rfpower added 2026-08-29: TX power sits INSIDE the ADR control loop (DEC-016) and
+    the commanded-vs-frozen TX-power index is the second discriminant (DEC-011). Until
+    now it was observed only server-side, in adr_control.commanded_txpower. Recording
+    the device-side readback per uplink makes the discriminant verifiable at both ends,
+    and would catch a device that fails to APPLY a commanded index -- the same class of
+    failure as g_adr_defy volatility, which is why DEC-010 exists.
+    """
+    return {"defy":    val(cmd(p, "AT$ADRDEFY?")),
+            "adr":     val(cmd(p, "AT+ADR?")),
+            "dr":      val(cmd(p, "AT+DR?")),
+            "rfpower": val(cmd(p, "AT+RFPOWER?"))}
 
 PROFILES = {  # mechanism -> (adr, dr, defy)
     "honest": ("1", "0", "0"),   # ADR on, start low so the server has a reason to command up
@@ -177,6 +187,15 @@ def run_episode(p, ep_id, mech, n_uplinks, interval):
 def restore_benign(p):
     cmd(p, "AT$ADRDEFY=0"); cmd(p, "AT+ADR=0"); cmd(p, "AT+DR=%d" % BENIGN_DR)
     cmd(p, "AT+CHMASK=%s" % CHMASK)
+    # RFPOWER was NOT restored before 2026-08-29, so the parked TX-power index was
+    # whatever the server had last commanded -- Run 002 left the node at 0,10 against
+    # the 0,0 it started from. That is a silent start-condition drift between runs on a
+    # parameter inside the ADR control loop. Conditional on readback (DEC-018): read
+    # first, write only on mismatch, never unconditionally.
+    cur = val(cmd(p, "AT+RFPOWER?"))
+    if cur != BENIGN_RFPOWER:
+        cmd(p, "AT+RFPOWER=%s" % BENIGN_RFPOWER)
+        log("RESTORE-BENIGN | rfpower %s -> %s" % (cur, BENIGN_RFPOWER))
     m = measure(p)
     log("RESTORE-BENIGN | measured %s" % m)
     gt({"type": "restore_benign", "measured": m})

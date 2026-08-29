@@ -33,7 +33,7 @@ a device clock; see `DEC-004`).
 ## The fields that carry the label
 
 `measured` is an object holding the **readback** of device state at that moment:
-`defy` (`AT$ADRDEFY?`), `adr`, `dr`. This is the ground truth. `intended` on
+`defy` (`AT$ADRDEFY?`), `adr`, `dr`, and `rfpower` (`AT+RFPOWER?`, e.g. `"0,10"`). This is the ground truth. `intended` on
 `episode_start` records what the driver asked for, and exists **only** so the two can be
 compared — it must never be used as a label.
 
@@ -59,3 +59,21 @@ Episode boundaries are useful for run accounting and for pairing, not for labell
 
 See the vault: `Decision Log` `DEC-010`, `DEC-017`; `Data Hygiene and Exclusions`;
 `Run Log`.
+
+---
+
+## Schema changes
+
+**2026-08-29 — `rfpower` added to `measured`.** Records applied TX-power index per uplink.
+TX power sits inside the ADR control loop (`DEC-016`) and the commanded-vs-frozen index is
+the second discriminant (`DEC-011`), but it was previously observed only server-side in
+`adr_control.commanded_txpower`. Recording the device-side readback makes it verifiable at
+both ends and would catch a device that fails to *apply* a commanded index.
+
+`restore_benign` now also resets `RFPOWER` to `0,0`, **conditional on readback** (`DEC-018`).
+It did not before, so the parked TX-power index was whatever the server last commanded — Run
+002 left the node at `0,10` against the `0,0` it started from. That was a silent
+start-condition drift between runs.
+
+**Records written before 2026-08-29 have no `rfpower` key.** Treat its absence as unknown,
+never as a value.
