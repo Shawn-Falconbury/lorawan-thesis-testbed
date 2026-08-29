@@ -12,6 +12,12 @@ keys*.txt
 # nearly published live OTAA root keys once. `*.bak*` closes the hyphen/suffix hole.
 *.preextract
 
+# Ground-truth and capture data live in dated run directories outside the repo,
+# checksummed, with the archive path recorded in the vault Run Log. The repo keeps
+# the schema and a sample record only - see collector/GROUNDTRUTH_SCHEMA.md.
+*.jsonl
+!*.sample.jsonl
+
 # Python
 venv/
 pio-venv/

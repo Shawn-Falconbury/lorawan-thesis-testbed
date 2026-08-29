@@ -1,0 +1,2 @@
+{"type": "run_start", "seed": 7, "plan": ["mech_b", "honest"], "uplinks_per_episode": 4, "interval_s": 15.0, "payload_len": 8, "port": "/dev/lora-stm32-b", "ts": "2026-08-22T02:46:51.776+00:00"}
+{"type": "uplink", "episode": 1, "mechanism": "mech_b", "uplink": 1, "devaddr": "0038D50E", "measured": {"defy": "1", "adr": "1", "dr": "0"}, "tx": "+OK", "violation": false, "ts": "2026-08-22T02:47:31.467+00:00"}
