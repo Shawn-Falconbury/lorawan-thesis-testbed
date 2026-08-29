@@ -6,6 +6,10 @@
 keys*.txt
 *.bak
 *.bak.*
+*.bak*
+# NOTE 2026-08-21: `*.bak` + `*.bak.*` did NOT cover hyphenated names such as
+# `uplinker.py.bak-20260821-12byte`. Backup copies of source files are exactly what
+# nearly published live OTAA root keys once. `*.bak*` closes the hyphen/suffix hole.
 *.preextract
 
 # Python
