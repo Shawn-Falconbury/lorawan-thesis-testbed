@@ -1,35 +1,60 @@
 #!/usr/bin/env python3
-"""ADR-abuse attack driver - Mechanism A (greedy self-selection).
-STM32 B-L072Z Node 2 (designated ADR-abuse attacker, genuine LoRaWAN 1.1).
+"""ADR-abuse EPISODE driver - thesis ground-truth generator.
+STM32 B-L072Z Node 2 (designated attacker, genuine LoRaWAN 1.1). Drives Node 2 ONLY.
 
-Forces the node OUT of network ADR (ADR bit off) and self-selects the slowest
-legal US915 uplink data rate, DR0 = SF10/BW125, at maximum TX power. The node's
-link to the gateway is excellent (SNR ~13 dB, RSSI ~-27 dBm -> honest ADR would
-place it at SF7/DR3), so the resulting uplink metadata shows a LOW data rate paired
-with a HIGH-quality link and ~8x the SF7 time-on-air. That data-rate / link-quality
-contradiction is the ADR-abuse anomaly the detector must catch.
+WHY EPISODES (measured 2026-08-21, see vault DEC-009):
+  ChirpStack issues its ADR burst at SESSION ESTABLISHMENT, and after a NACKed
+  LinkADRReq it re-issues exactly ONCE and then backs off for the remainder of the
+  session. Confirmed across 140 uplinks with the ADR bit set. Control-plane evidence
+  is therefore session-scoped, not continuous, so the unit of sampling is the
+  EPISODE (one join -> one burst -> steady state), not the wall-clock window.
+  Each episode begins with a forced OTAA join to regenerate the burst.
 
-Runs for a bounded window then restores the benign baseline (DR3/SF7) so attack
-windows can be interspersed with normal traffic. Window start/stop are logged with
-ISO timestamps for ground-truth labelling. Drives Node 2 ONLY (bound to its ST-Link
-by-id path); the benign fleet is untouched.
+WHY MEASURED STATE (see DEC-010):
+  g_adr_defy is a VOLATILE flag. A board reset silently clears it, and the node then
+  behaves benignly while the operator believes an attack is running. Ground truth here
+  is always the MEASURED AT$ADRDEFY / AT+ADR / AT+DR read back from the modem on every
+  uplink - never the intended state. Mismatches are recorded as integrity_violation
+  and the episode is marked tainted.
+
+MECHANISMS (see vault: Threat Model and Attack Definitions):
+  honest  - ADR on, defiance off. Server converges DR0 -> DR3, TX-power index ramps,
+            LinkADRAns status=7. This is the PAIRED CONTROL, same device.
+  mech_b  - ADR on, defiance ON. Server commands DR3, device NACKs datarate_ack,
+            server re-issues once then backs off. status=5, TX power FROZEN.
+  mech_a  - ADR OFF, self-selected DR0 at max power. Data-plane only; no MAC evidence.
+
+Episodes run in randomised PAIRS so attack and control are interleaved and neither
+correlates with time-of-day, temperature or session age.
 
 Usage:
-  adr_abuse.py --test                        one greedy uplink, then restore baseline
-  adr_abuse.py --duration 3600               greedy for 1 h, then restore baseline
-  adr_abuse.py --duration 3600 --no-restore  leave node greedy on exit
+  adr_abuse.py --plan                       print the episode plan, transmit nothing
+  adr_abuse.py --pairs 12                   12 x (mech_b, honest) randomised within pair
+  adr_abuse.py --pairs 8 --mechanism mech_a  pair mech_a against honest instead
+  adr_abuse.py --uplinks 20 --interval 30   episode length / cadence
 """
-import serial, time, os, sys, datetime, argparse
+import serial, time, os, sys, json, random, signal, argparse, datetime
 
-PORT      = "/dev/lora-stm32-b"   # udev symlink -- see udev/70-lorawan-nodes.rules.example
+PORT      = "/dev/lora-stm32-b"     # udev symlink - see udev/70-lorawan-nodes.rules.example
 BAUD      = 19200
-INTERVAL  = 30.0
-PAYLOAD   = b"GREEDY"              # 6 bytes; fits DR0/SF10 (US915 DR0 app-payload cap = 11 B)
-CHMASK    = "00FF00000000000002"  # US915 sub-band 2
-GREEDY_DR = 0                     # SF10/BW125 - slowest US915 uplink, max time-on-air
-BENIGN_DR = 3                     # SF7/BW125  - fleet baseline
-LOGFILE   = os.path.join(os.path.dirname(os.path.abspath(__file__)), "adr_abuse.log")
-assert len(PAYLOAD) <= 11
+INTERVAL  = 30.0                    # MUST match the benign baseline cadence (uplinker.py)
+UPLINKS   = 20                      # per episode; burst lands in the first ~2, rest is steady state
+PAYLOAD   = b"THESIS02"             # 8 B - see PAYLOAD PARITY note below
+CHMASK    = "00FF00000000000002"    # US915 sub-band 2
+BENIGN_DR = 3
+HERE      = os.path.dirname(os.path.abspath(__file__))
+LOGFILE   = os.path.join(HERE, "adr_abuse.log")
+GTFILE    = os.path.join(HERE, "adr_abuse_groundtruth.jsonl")
+
+# PAYLOAD PARITY - do not change one side without the other.
+# Mechanism B holds DR0, where the US915 application-payload cap is 11 B minus FOpts
+# (a 2-byte LinkADRAns leaves 9). The benign baseline currently sends 12 B at DR3.
+# Payload size is a listed ML feature, so a 12 B benign / 6 B attack split would let
+# ANY model separate the classes on payload length alone and report a meaningless F1.
+# uplinker.py MUST be changed to this same 8-byte payload before Phase 1.
+assert len(PAYLOAD) <= 9, "payload must fit DR0 with FOpts present"
+
+_running = True
 
 def log(msg):
     line = "%s %s" % (datetime.datetime.now().isoformat(timespec="seconds"), msg)
@@ -37,6 +62,12 @@ def log(msg):
     try:
         with open(LOGFILE, "a") as f: f.write(line + "\n")
     except Exception: pass
+
+def gt(rec):
+    rec["ts"] = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="milliseconds")
+    try:
+        with open(GTFILE, "a") as f: f.write(json.dumps(rec) + "\n")
+    except Exception as e: log("GT WRITE FAILED: %s" % e)
 
 def cmd(p, c, win=1.5):
     p.reset_input_buffer(); p.write((c + "\r\n").encode())
@@ -47,30 +78,49 @@ def cmd(p, c, win=1.5):
         time.sleep(0.05)
     return b.decode(errors="replace").strip()
 
+def val(resp):
+    """'+OK=3' -> '3'; '+OK' -> ''; error/empty -> None."""
+    if not resp or not resp.startswith("+OK"): return None
+    return resp.split("=", 1)[1].strip() if "=" in resp else ""
+
 def devaddr(p):
     r = cmd(p, "AT$SESSION?")
-    if "1.1.1" in r and "=" in r:
+    if "=" in r:
         parts = r.split("=", 1)[1].split(",")
         if len(parts) >= 5: return parts[-1].strip()
     return None
 
-def apply_profile(p, dr, tag):
-    a = cmd(p, "AT+ADR=0")
-    d = cmd(p, "AT+DR=%d" % dr)
-    w = cmd(p, "AT+RFPOWER=0,0")   # index 0 = max EIRP (best-effort; already max by default)
-    c = cmd(p, "AT+CHMASK=%s" % CHMASK)
-    rb = "DR=%s ADR=%s PWR=%s" % (cmd(p, "AT+DR?"), cmd(p, "AT+ADR?"), cmd(p, "AT+RFPOWER?"))
-    log("%s: set ADR=%s DR=%s PWR=%s CHMASK=%s | readback %s" % (tag, a, d, w, c, rb))
+def measure(p):
+    """Ground truth is what the modem REPORTS, never what we asked for (DEC-010)."""
+    return {"defy": val(cmd(p, "AT$ADRDEFY?")),
+            "adr":  val(cmd(p, "AT+ADR?")),
+            "dr":   val(cmd(p, "AT+DR?"))}
 
-def ensure_joined(p):
-    da = devaddr(p)
-    if da and da != "00000000": return da
-    log("not joined - issuing AT+JOIN")
+PROFILES = {  # mechanism -> (adr, dr, defy)
+    "honest": ("1", "0", "0"),   # ADR on, start low so the server has a reason to command up
+    "mech_b": ("1", "0", "1"),   # ADR on + defiance: NACK the LinkADRReq, hold SF10
+    "mech_a": ("0", "0", "0"),   # ADR off, self-selected DR0 at max power
+}
+
+def apply_profile(p, mech):
+    adr, dr, defy = PROFILES[mech]
+    cmd(p, "AT+CHMASK=%s" % CHMASK)
+    cmd(p, "AT$ADRDEFY=%s" % defy)
+    cmd(p, "AT+DR=%s" % dr)
+    cmd(p, "AT+ADR=%s" % adr)
+    if mech == "mech_a": cmd(p, "AT+RFPOWER=0,0")
+    m = measure(p)
+    ok = (m["defy"] == defy and m["adr"] == adr)
+    log("%s: intended adr=%s dr=%s defy=%s | measured %s | %s"
+        % (mech, adr, dr, defy, m, "OK" if ok else "MISMATCH"))
+    return m, ok
+
+def force_join(p):
+    """Always rejoin: the ADR burst only fires on session establishment (DEC-009)."""
     for i in range(4):
-        cmd(p, "AT+JOIN", win=8); time.sleep(6)
+        cmd(p, "AT+JOIN", win=10); time.sleep(8)
         da = devaddr(p)
-        if da and da != "00000000":
-            log("join OK DevAddr=%s" % da); return da
+        if da and da != "00000000": return da
         log("join retry %d" % (i + 1))
     return None
 
@@ -84,44 +134,100 @@ def send_uplink(p):
         time.sleep(0.05)
     return b.decode(errors="replace").strip()
 
+def run_episode(p, ep_id, mech, n_uplinks, interval):
+    log("--- EPISODE %d (%s) forcing rejoin ---" % (ep_id, mech))
+    da = force_join(p)
+    if not da:
+        log("EPISODE %d ABORT: cannot join" % ep_id)
+        gt({"type": "episode_abort", "episode": ep_id, "mechanism": mech, "reason": "join_failed"})
+        return False
+    intended = dict(zip(("adr", "dr", "defy"), PROFILES[mech]))
+    m, ok = apply_profile(p, mech)
+    gt({"type": "episode_start", "episode": ep_id, "mechanism": mech, "devaddr": da,
+        "intended": intended, "measured": m, "state_ok": ok,
+        "interval_s": interval, "payload_len": len(PAYLOAD)})
+    log("=== EPISODE %d START mech=%s DevAddr=%s ===" % (ep_id, mech, da))
+    tainted = not ok
+    nxt = time.time()
+    for i in range(1, n_uplinks + 1):
+        if not _running: break
+        r = send_uplink(p)
+        m = measure(p)
+        viol = (m["defy"] != intended["defy"] or m["adr"] != intended["adr"])
+        if viol:
+            tainted = True
+            log("!! INTEGRITY VIOLATION ep=%d uplink=%d measured=%s intended=%s - re-asserting"
+                % (ep_id, i, m, intended))
+            gt({"type": "integrity_violation", "episode": ep_id, "mechanism": mech,
+                "uplink": i, "intended": intended, "measured": m})
+            apply_profile(p, mech)   # volatile flag lost to a reset: re-assert
+        gt({"type": "uplink", "episode": ep_id, "mechanism": mech, "uplink": i,
+            "devaddr": da, "measured": m, "tx": r, "violation": viol})
+        if "-5" in r:
+            log("modem lost session mid-episode - ending episode %d early" % ep_id)
+            tainted = True
+            break
+        nxt += interval
+        time.sleep(max(0, nxt - time.time()))
+    gt({"type": "episode_end", "episode": ep_id, "mechanism": mech,
+        "devaddr": da, "uplinks": i, "tainted": tainted})
+    log("=== EPISODE %d END mech=%s uplinks=%d tainted=%s ===" % (ep_id, mech, i, tainted))
+    return True
+
+def restore_benign(p):
+    cmd(p, "AT$ADRDEFY=0"); cmd(p, "AT+ADR=0"); cmd(p, "AT+DR=%d" % BENIGN_DR)
+    cmd(p, "AT+CHMASK=%s" % CHMASK)
+    m = measure(p)
+    log("RESTORE-BENIGN | measured %s" % m)
+    gt({"type": "restore_benign", "measured": m})
+
 def main():
+    global _running
     ap = argparse.ArgumentParser()
-    ap.add_argument("--duration", type=float, default=3600.0, help="attack window seconds")
+    ap.add_argument("--pairs", type=int, default=10, help="attack/honest pairs")
+    ap.add_argument("--mechanism", choices=["mech_b", "mech_a"], default="mech_b")
+    ap.add_argument("--uplinks", type=int, default=UPLINKS)
     ap.add_argument("--interval", type=float, default=INTERVAL)
-    ap.add_argument("--test", action="store_true", help="single greedy uplink then restore")
-    ap.add_argument("--no-restore", action="store_true", help="leave node greedy on exit")
+    ap.add_argument("--seed", type=int, default=None, help="RNG seed; recorded in ground truth")
+    ap.add_argument("--plan", action="store_true", help="print plan, transmit nothing")
     a = ap.parse_args()
+
+    seed = a.seed if a.seed is not None else int(time.time())
+    random.seed(seed)
+    plan = []
+    for _ in range(a.pairs):
+        pair = [a.mechanism, "honest"]; random.shuffle(pair); plan += pair
+    mins = len(plan) * (a.uplinks * a.interval + 25) / 60.0
+
+    if a.plan:
+        print("seed=%d  episodes=%d  ~%.0f min" % (seed, len(plan), mins))
+        for i, m in enumerate(plan, 1): print("  %2d %s" % (i, m))
+        return
     if not os.path.exists(PORT):
         log("PORT ABSENT %s - is Node 2 plugged in?" % PORT); sys.exit(1)
+
+    def stop(*_):
+        global _running
+        _running = False
+        log("signal received - finishing current uplink then restoring baseline")
+    signal.signal(signal.SIGINT, stop); signal.signal(signal.SIGTERM, stop)
+
     p = serial.Serial(PORT, BAUD, timeout=0.3, exclusive=True)
     try:
         cmd(p, "AT"); cmd(p, "AT+DFORMAT=0")
-        da = ensure_joined(p)
-        if not da:
-            log("cannot join - abort"); return
-        log("=== ATTACK WINDOW START (Mechanism A greedy self-selection) DevAddr=%s ===" % da)
-        apply_profile(p, GREEDY_DR, "GREEDY")
-        if a.test:
-            log("TEST UTX -> %r" % send_uplink(p))
-        else:
-            end = time.time() + a.duration; nxt = time.time()
-            while time.time() < end:
-                r = send_uplink(p); log("UTX -> %r" % r)
-                if "-5" in r:
-                    log("modem not joined - rejoining")
-                    if not ensure_joined(p): break
-                    apply_profile(p, GREEDY_DR, "GREEDY(re)")
-                nxt += a.interval; time.sleep(max(0, min(nxt, end) - time.time()))
+        log("=== RUN START seed=%d episodes=%d est %.0f min ===" % (seed, len(plan), mins))
+        gt({"type": "run_start", "seed": seed, "plan": plan, "uplinks_per_episode": a.uplinks,
+            "interval_s": a.interval, "payload_len": len(PAYLOAD), "port": PORT})
+        for i, mech in enumerate(plan, 1):
+            if not _running: break
+            run_episode(p, i, mech, a.uplinks, a.interval)
     except KeyboardInterrupt:
         log("interrupted")
     finally:
-        try:
-            if not a.no_restore:
-                apply_profile(p, BENIGN_DR, "RESTORE-BENIGN")
-                log("=== ATTACK WINDOW END - baseline restored (DR3/SF7) ===")
-            else:
-                log("=== ATTACK WINDOW END - node LEFT GREEDY (--no-restore) ===")
-        except Exception: pass
+        try: restore_benign(p)
+        except Exception as e: log("restore failed: %s" % e)
+        gt({"type": "run_end"})
+        log("=== RUN END ===")
         try: p.close()
         except Exception: pass
 
