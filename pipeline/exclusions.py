@@ -71,6 +71,7 @@ KIND_EXPERIMENT = "experiment"   # deliberate traffic; real observation, wrong p
 KIND_CUTOVER    = "cutover"      # config changed; the two sides are not comparable
 KIND_GAP        = "gap"          # NOTHING WAS OBSERVED. Never zero-fill. Rule 4.
 KIND_ARTIFACT   = "artifact"     # bring-up / contention; not an observation of baseline
+KIND_DEVICE     = "device"       # node permanently out of the dataset; NOT a time window
 
 
 class Exclusion(object):
@@ -161,6 +162,32 @@ EXCLUSIONS = [
               "Run 003 (DEC-030), the G2 input. Bounds closed from the run_end record, "
               "not from intent."),
 
+    # DEC-039. Both bounds open BY DESIGN: this is not a window, it is a node that never
+    # enters the dataset. The node is still POWERED AND DELIVERING, so its rows keep
+    # arriving in InfluxDB and must be filtered HERE -- absence must never be assumed.
+    Exclusion("E-012", None, None,
+              [T1000A_NODE1], KIND_DEVICE, True,
+              "T1000A-Node1 retired from the dataset permanently (DEC-039). Non-compliant "
+              "on FOUR axes, not one: 5 B and 42 B payloads, fPort 5, ~2.5 min cadence "
+              "against the 30 s fleet, and alternating ConfirmedDataUp -- a live DEC-005 "
+              "violation measured on air 2026-08-30. Payload length is not settable in "
+              "vendor firmware. Cost recorded in DEC-039: this removes the only LIVE "
+              "source of the DEC-028 finding-1 bare-ACK confounder, so the 2.1b dl_ack==0 "
+              "guard is exercised only by the collector --selftest pin. Do not remove it."),
+
+    # DEC-039. Total for now, exactly as E-009 was before the bench block closed it. At
+    # the RAK4631-Node3 reflash this becomes a CUTOVER -- start open, end at the boundary
+    # -- and the node is readmitted. Do NOT set a START bound at reflash time: that is
+    # the E-009 trap, and it would un-exclude every 15 B frame recorded before it.
+    Exclusion("E-013", None, None,
+              [RAK4631_NODE3], KIND_DEVICE, True,
+              "RAK4631-Node3 excluded pending its own bench cycle (DEC-039): 15 B payload "
+              "and ~5 min cadence against the 30 s fleet. Cadence is a THIRD leak "
+              "dimension alongside payload length and fPort, so a payload-only reflash "
+              "would NOT make this node admissible. Readmission also requires accounting "
+              "for its two-JoinEUI DevNonce history (48 nonces under one JoinEUI, 4 under "
+              "another; every other device on the network server has exactly one)."),
+
     Exclusion("C-001", None, _at(2026, 8, 21, 22, 11, 0, CDT),
               [STM32_NODE2], KIND_EXPERIMENT, True,
               "Attack node left at DR0 in Mechanism B state. Label RESOLVED as attack "
@@ -201,6 +228,32 @@ def assert_inexact_are_subsumed():
             "Inexact exclusions not subsumed by the E-003 floor (%s): %s. Resolve their "
             "bounds before building a clean dataset." % (floor.isoformat(), unresolved))
     return floor
+
+
+def assert_device_exclusions_are_total():
+    """A KIND_DEVICE entry removes a node from the dataset entirely, for all time.
+
+    Guarded because the failure mode is catastrophic AND silent. A KIND_DEVICE entry
+    accidentally scoped ALL_DEVICES would empty the dataset, and under standing rule 4 an
+    empty dataset is indistinguishable from a converged fleet emitting nothing -- the
+    absence-as-no-information failure that DEC-006, DEC-026, DEC-029, DEC-031, DEC-035
+    and DEC-036 have each produced once already.
+
+    A KIND_DEVICE entry is also required to be TOTAL. A device exclusion with a bound on
+    it is not a retirement, it is a cutover, and it belongs in KIND_CUTOVER where the
+    E-003/E-009 "start stays open" reasoning applies to it.
+    """
+    bad = []
+    for e in EXCLUSIONS:
+        if e.kind != KIND_DEVICE:
+            continue
+        if e.scope is ALL_DEVICES or not e.scope:
+            bad.append((e.eid, "scope is ALL_DEVICES or empty"))
+        if e.start is not None or e.end is not None:
+            bad.append((e.eid, "bounded; a bounded device exclusion is a CUTOVER"))
+    if bad:
+        raise AssertionError("Malformed KIND_DEVICE exclusions: %s" % bad)
+    return [e.eid for e in EXCLUSIONS if e.kind == KIND_DEVICE]
 
 
 def subsumed_by_e003():
