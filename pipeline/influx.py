@@ -78,6 +78,12 @@ import os
 import sys
 import datetime as dt
 
+# Device identifiers come from the UNTRACKED roster, never inlined here. The
+# secrets gate matches DevEUIs by VALUE against that file, and it scans tracked
+# files -- so a literal in a NEW file passes a gate run before `git add` and
+# fails one run after. Gate the staged tree, not the tree you are about to stage.
+from roster import STM32_NODE2
+
 BUCKET = "lorawan-metrics"
 ORG = "thesis-research"
 URL = os.environ.get("INFLUX_URL", "http://localhost:8086")
@@ -274,7 +280,7 @@ def session_boundaries(rows, key=CANON_KEY, ts_key="_time"):
 
 
 # ------------------------------------------------------------------ live verification
-RUN003 = ("2026-08-29T23:00:00Z", "2026-08-30T04:30:00Z", "REDACTED_DEVEUI")
+RUN003 = ("2026-08-29T23:00:00Z", "2026-08-30T04:30:00Z", STM32_NODE2)
 
 
 def verify():
