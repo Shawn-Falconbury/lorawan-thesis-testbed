@@ -191,8 +191,8 @@ EXCLUSIONS = [
     # Registered BEFORE the drill started, end bound deliberately OPEN (the E-011
     # pattern), so a drill that wedges the node cannot leave contaminated data unmarked.
     # Close it from the OBSERVED end, never from intent.
-    Exclusion("E-014", _at(2026, 8, 30, 19, 25, 49, UTC), None,
-              [HELTEC_2], KIND_EXPERIMENT, False,
+    Exclusion("E-014", _at(2026, 8, 30, 19, 25, 49, UTC), _at(2026, 8, 30, 19, 42, 0, UTC),
+              [HELTEC_2], KIND_EXPERIMENT, True,
               "Rejoin-after-session-loss drill (DEC-038). Server-side device_session "
               "cleared on HELTEC-V3-Node2 to test whether a RadioLib sketch node DETECTS "
               "a session it no longer has, rather than transmitting into the void. "
@@ -201,7 +201,12 @@ EXCLUSIONS = [
               "HELT2 chosen because it is ADR-OFF, so its rejoin produces a join with NO "
               "convergence burst (DEC-021), the cheapest disturbance available - and "
               "because it has a PROVEN USB reflash recovery path, exercised 2026-08-30. "
-              "Its ADR-on sibling HELT1 is untouched, preserving the DEC-023 pair."),
+              "Its ADR-on sibling HELT1 is untouched, preserving the DEC-023 pair. "
+              "CLOSED from the OBSERVED end: session cleared 19:26:05Z, node did NOT "
+              "self-recover, external reset at 19:38 forced a fresh OTAA join at "
+              "19:39:22Z (DevAddr 007fdff3, DevNonce 7->8), delivering normally by "
+              "19:40:47Z. End set to 19:42:00Z, safely past full recovery. "
+              "Result recorded in DEC-043."),
 
     Exclusion("C-001", None, _at(2026, 8, 21, 22, 11, 0, CDT),
               [STM32_NODE2], KIND_EXPERIMENT, True,
