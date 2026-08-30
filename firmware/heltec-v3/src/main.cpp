@@ -40,8 +40,8 @@ void setup(){
 }
 uint32_t up=0;
 void loop(){
-  uint8_t payload[12] = { 'T','H','E','S','I','S','-','H','E','L','T','2' };
-  int16_t state = node.sendReceive(payload, sizeof(payload));
+  uint8_t payload[8] = { 'T','H','E','S','H','E','L','2' };
+  int16_t state = node.sendReceive(payload, sizeof(payload), 2);
   Serial.print("uplink #"); Serial.print(++up); Serial.print(" state="); Serial.println(state);
   delay(30000);
 }

@@ -26,18 +26,18 @@ void doJoin(){
 void setup(){
   Serial.begin(115200);
   unsigned long t0=millis(); while(!Serial && millis()-t0<4000){} delay(1500);
-  Serial.println(); Serial.println("=== LILYGO T3v1.6 RadioLib LoRaWAN 1.1 node #2 ===");
+  Serial.println(); Serial.println("=== LILYGO T3v1.6 LoRaWAN 1.1  board=LILY1  keyset=node2.h  ADR=ON ===");
   char b[17]; sprintf(b, "%016llX", (unsigned long long)devEUI); Serial.print("DevEUI=0x"); Serial.println(b);
   int16_t state = radio.begin(); if (state != RADIOLIB_ERR_NONE) halt("radio.begin failed", state);
   Serial.println("radio ok");
   doJoin();
-  node.setADR(false); node.setDatarate(3);
-  Serial.println("baseline set: ADR off, DR3 (SF7BW125)");
+  node.setADR(true); node.setDatarate(3);
+  Serial.println("baseline set: ADR ON, DR3 (SF7BW125)");
 }
 uint32_t up=0;
 void loop(){
-  uint8_t payload[12] = { 'T','H','E','S','I','S','-','L','I','L','Y','1' };
-  int16_t state = node.sendReceive(payload, sizeof(payload));
+  uint8_t payload[8] = { 'T','H','E','S','L','I','L','1' };
+  int16_t state = node.sendReceive(payload, sizeof(payload), 2);
   Serial.print("uplink #"); Serial.print(++up); Serial.print(" state="); Serial.println(state);
   delay(30000);
 }

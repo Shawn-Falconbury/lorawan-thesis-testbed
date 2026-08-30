@@ -113,9 +113,24 @@ EXCLUSIONS = [
               "forced rejoins from the unconditional AT+BAND write. Widened to include "
               "the 10:43 CDT burst."),
 
-    Exclusion("E-009", None, None, list(SKETCH_NODES), KIND_CUTOVER, False,
-              "PENDING - bounds set at the bench-block reflash (DEC-022/DEC-030). Sketch "
-              "nodes send 12 B on fPort 1 until reflashed to 8 B on fPort 2."),
+    # CLOSED 2026-08-30 at the bench block. START STAYS OPEN -- this is a CUTOVER, not
+    # an experiment window, so it excludes everything BEFORE the boundary, exactly as
+    # E-003 does. The procedure originally said to set a start bound at block start and
+    # leave the end open (the E-010 experiment pattern); that would have UN-EXCLUDED
+    # every 12 B / fPort 1 sketch frame recorded before the block and silently reopened
+    # the DEC-022 training-set leak the block exists to close.
+    #
+    # End bound is the observed end of the block, not intent: last disturbance was the
+    # gateway restart at 17:20:27 UTC (DEC-038), all 8 nodes recovered by 17:21:31.
+    # 17:22:00 is just past full recovery. Covers the reflash cutover AND the block
+    # itself -- four flashes, six board resets and the outage drill -- in one entry.
+    Exclusion("E-009", None, _at(2026, 8, 30, 17, 22, 0, UTC),
+              list(SKETCH_NODES), KIND_CUTOVER, True,
+              "Bench-block reflash (DEC-022/DEC-023/DEC-030). Sketch nodes sent 12 B on "
+              "fPort 1 before this boundary and 8 B on fPort 2 after; payload length and "
+              "fPort are both features, so the two sides must never share a dataset. "
+              "Also covers the block itself: flashing resets the boards and forces "
+              "rejoins, and the DEC-038 outage drill ran inside it."),
 
     Exclusion("E-010", _at(2026, 8, 29, 17, 21, 23, UTC), _at(2026, 8, 29, 19, 42, 37, UTC),
               [STM32_NODE2], KIND_EXPERIMENT, True,
