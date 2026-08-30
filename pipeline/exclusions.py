@@ -33,9 +33,29 @@ def _at(y, m, d, hh, mm, ss=0, tz=UTC):
 # Identity confirmed ON AIR from the compiled application payload (DEC-032), read from
 # ChirpStack's decrypted uplink events -- not assumed from a wiring diagram.
 from roster import (STM32_NODE1, STM32_NODE2, RAK4631_NODE2, RAK4631_NODE3,
-                    T1000A_NODE1, HELTEC_1, HELTEC_2, LILYGO_1, LILYGO_0)
+                    T1000A_NODE1, HELTEC_1, HELTEC_2, LILYGO_2, LILYGO_1)
 
-SKETCH_NODES = [HELTEC_1, HELTEC_2, LILYGO_1, LILYGO_0]
+# NODE NUMBERING IS 1-BASED, FLEET-WIDE, AND KEYED TO CHIRPSTACK.
+#
+# ChirpStack device names are the authority: HELTEC-V3-Node1/2, LILYGO-T3v16-Node1/2,
+# STM32-BL072Z-Node1/2, RAK4631-Node2/3. That name is a TAG on network_stats
+# (device_name), so the convention is already in the dataset -- renaming devices to fit
+# some other scheme would split that tag across the rename boundary, which is the same
+# "InfluxDB cannot rename a tag in place" problem DEC-029 hit.
+#
+# The LILYGO constants were 0-based until 2026-08-30 and disagreed with ChirpStack, the
+# Node Register and the key files. During the bench block that mismatch meant the ADR-on
+# board was node2.h on LILYGO but node1.h on Heltec -- mirror images. Assuming symmetry
+# would have put ADR on the wrong sibling and destroyed the within-vendor control, with
+# NOTHING IN THE DATA LOOKING WRONG: a model would have separated device identity
+# instead of ADR regime.
+#
+# LAGGING: the on-air payload strings are still THESLIL0 / THESLIL1 and will read
+# THESLIL1 / THESLIL2 after the RAK4631-Node3 bench cycle. Payload CONTENT is not a
+# feature -- only payload SIZE is (section 2.2), and the collector records phy_len, never
+# the bytes -- so this lag changes nothing measurable. It was deferred rather than
+# reopening E-009, which closed 2026-08-30T17:22:00Z.
+SKETCH_NODES = [HELTEC_1, HELTEC_2, LILYGO_1, LILYGO_2]
 
 # Not a device. ChirpStack logs a DUPLICATE copy of some successfully-attributed uplinks
 # under a zero DevEUI -- three of the four sketch nodes, sporadically (DEC-031). The

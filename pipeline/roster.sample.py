@@ -11,5 +11,8 @@ RAK4631_NODE3  = "0000de0000000003"
 T1000A_NODE1   = "0000de0000000004"
 HELTEC_1       = "0000de0000000005"
 HELTEC_2       = "0000de0000000006"
-LILYGO_1       = "0000de0000000007"
-LILYGO_0       = "0000de0000000008"
+LILYGO_2       = "0000de0000000007"
+LILYGO_1       = "0000de0000000008"
+
+# Node numbering is 1-based and matches ChirpStack device names exactly.
+# See the SKETCH_NODES comment in exclusions.py for why that authority was chosen.
