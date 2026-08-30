@@ -62,6 +62,26 @@ See the vault: `Decision Log` `DEC-010`, `DEC-017`; `Data Hygiene and Exclusions
 
 ---
 
+## File layout
+
+**One file per run**, since 2026-08-30: `collector/groundtruth/run-<YYYYMMDDTHHMMSSZ>.jsonl`,
+named from the UTC run start. `groundtruth/latest.jsonl` is a symlink to the most recent.
+The driver refuses to reuse an existing path, and `gt()` **refuses to write at all** when no
+run file is open — a record with no run to belong to is worse than no record, because it is
+indistinguishable from one that does.
+
+`collector/adr_abuse_groundtruth.jsonl` is the **historical cumulative file**, frozen at 861
+lines (Run 002, one void verification, Run 003). It is no longer written to. Keep it; do not
+append to it.
+
+**Archiving is now a copy, not a slice.** Before this change every run appended to the one
+cumulative file, so archiving meant slicing by hand between that run's own `run_start` and
+`run_end`. That is silent when done wrong, and it was done wrong: the Run 001 archive holds
+**two** runs (seeds 7 and 99), and the Run 002 archive was correct only because the file
+happened to contain nothing else at the time.
+
+---
+
 ## Schema changes
 
 **2026-08-29 — `rfpower` added to `measured`.** Records applied TX-power index per uplink.

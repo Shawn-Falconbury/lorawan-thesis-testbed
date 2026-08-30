@@ -45,7 +45,9 @@ BENIGN_DR = 3
 BENIGN_RFPOWER = "0,0"              # parked TX-power index; restored conditionally (DEC-018)
 HERE      = os.path.dirname(os.path.abspath(__file__))
 LOGFILE   = os.path.join(HERE, "adr_abuse.log")
-GTFILE    = os.path.join(HERE, "adr_abuse_groundtruth.jsonl")
+GTDIR     = os.path.join(HERE, "groundtruth")
+GTFILE    = None                    # set by open_run_file(); one file PER RUN
+GTLEGACY  = os.path.join(HERE, "adr_abuse_groundtruth.jsonl")   # historical, no longer written
 
 # PAYLOAD PARITY - do not change one side without the other.
 # Mechanism B holds DR0, where the US915 application-payload cap is 11 B minus FOpts
@@ -64,8 +66,39 @@ def log(msg):
         with open(LOGFILE, "a") as f: f.write(line + "\n")
     except Exception: pass
 
+def open_run_file():
+    """One ground-truth file per run. Returns its path.
+
+    Until 2026-08-30 every run APPENDED to a single cumulative file that was never
+    rotated. Nothing was lost, but archiving then required slicing the file by hand
+    between the run's own run_start and run_end markers, and getting that wrong is
+    silent. It did go wrong: the Run 001 archive contains TWO runs (seeds 7 and 99),
+    and the Run 002 archive was correct only because the cumulative file happened to
+    hold nothing else at the time. Per-run files remove the failure mode instead of
+    documenting around it.
+    """
+    global GTFILE
+    os.makedirs(GTDIR, exist_ok=True)
+    stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    path = os.path.join(GTDIR, "run-%s.jsonl" % stamp)
+    if os.path.exists(path):
+        raise SystemExit("refusing to reuse an existing ground-truth file: %s" % path)
+    GTFILE = path
+    link = os.path.join(GTDIR, "latest.jsonl")
+    try:
+        if os.path.islink(link) or os.path.exists(link): os.unlink(link)
+        os.symlink(os.path.basename(path), link)
+    except Exception as e:
+        log("latest.jsonl symlink not updated: %s" % e)
+    return path
+
 def gt(rec):
     rec["ts"] = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="milliseconds")
+    if GTFILE is None:
+        # Refuse rather than fall back to a shared file. A record with no run to belong
+        # to is worse than no record: it is indistinguishable from one that does.
+        log("GT WRITE REFUSED (no run file open): %s" % rec.get("type"))
+        return
     try:
         with open(GTFILE, "a") as f: f.write(json.dumps(rec) + "\n")
     except Exception as e: log("GT WRITE FAILED: %s" % e)
@@ -234,7 +267,9 @@ def main():
     p = serial.Serial(PORT, BAUD, timeout=0.3, exclusive=True)
     try:
         cmd(p, "AT"); cmd(p, "AT+DFORMAT=0")
+        gtpath = open_run_file()
         log("=== RUN START seed=%d episodes=%d est %.0f min ===" % (seed, len(plan), mins))
+        log("ground truth -> %s" % gtpath)
         gt({"type": "run_start", "seed": seed, "plan": plan, "uplinks_per_episode": a.uplinks,
             "interval_s": a.interval, "payload_len": len(PAYLOAD), "port": PORT})
         for i, mech in enumerate(plan, 1):
