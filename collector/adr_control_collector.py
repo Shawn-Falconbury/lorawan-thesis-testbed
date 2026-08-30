@@ -28,6 +28,15 @@ all tagged dev_eui; join to network_stats on dev_eui downstream.
 ADRACKReq lives in uplink FCtrl bit 6 (0x40); it is RFU on the downlink and is not
 recorded there.
 
+RADIO AND TIMESTAMP FIELDS (DEC-040, 2026-08-30). tx_info.frequency,
+rx_info[0].channel, the LoRa modulation parameters and rx_info[0].ns_time were ALL
+already inside the parsed protobuf and were discarded -- only phy_payload was read.
+The consequence was that section 2.2's "transmission frequency" and "channel occupancy"
+features had NO DATA SOURCE ANYWHERE, the section 3.7.1 channel-histogram baseline check
+was unrunnable, and every point was stamped at INGEST time rather than at gateway
+reception as DEC-004 requires. The Redis frame stream caps at 10 frames per device, so
+none of it was recoverable retroactively.
+
   --dryrun N   parse last N entries of every stream, print, NO InfluxDB write
   --selftest   decode known frames, assert expected shape, exit. No Redis, no Influx.
   (default)    live-tail all streams and write all three measurements
@@ -35,7 +44,7 @@ recorded there.
 import os, sys, time, json, argparse, subprocess
 import redis
 from chirpstack_api.stream import frame_pb2
-from influxdb_client import InfluxDBClient, Point
+from influxdb_client import InfluxDBClient, Point, WritePrecision
 from influxdb_client.client.write_api import SYNCHRONOUS
 
 INFLUX_URL="http://localhost:8086"; INFLUX_ORG="thesis-research"; INFLUX_BUCKET="lorawan-metrics"
@@ -98,7 +107,40 @@ def shape(phy,down):
                 linkadr_count=sum(1 for c,_ in macs if c==0x03),
                 fport=(rest[0] if len(rest)>4 else -1), phy_len=len(phy))
 
-def shape_point(phy,down,eui):
+def radio_of(m,down):
+    """Radio and reception metadata, from fields already present in the frame log.
+
+    ts_src records WHERE the timestamp came from. A SILENT fallback would be the
+    absence-as-no-information failure again: rows stamped from different clocks would be
+    indistinguishable from each other.
+      0 = rx_info[0].ns_time -- gateway reception. What DEC-004 specifies.
+      1 = frame-log time     -- network server, measured ~210 ms later than ns_time.
+      2 = neither available  -- ts_ns is None and InfluxDB stamps at ingest.
+    A downlink has no rx_info, so it has no channel (-1) and always uses ts_src=1.
+    """
+    d={"freq_hz":0,"channel":-1,"sf":0,"bw_hz":0,"ts_ns":None,"ts_src":2}
+    try:
+        d["freq_hz"]=int(m.tx_info.frequency)
+        lo=m.tx_info.modulation.lora
+        d["sf"]=int(lo.spreading_factor); d["bw_hz"]=int(lo.bandwidth)
+    except Exception: pass
+    if not down:
+        try:
+            rx=m.rx_info[0]
+            d["channel"]=int(rx.channel)
+            if rx.ns_time.seconds:
+                d["ts_ns"]=rx.ns_time.seconds*1000000000+rx.ns_time.nanos
+                d["ts_src"]=0
+        except Exception: pass
+    if d["ts_ns"] is None:
+        try:
+            if m.time.seconds:
+                d["ts_ns"]=m.time.seconds*1000000000+m.time.nanos
+                d["ts_src"]=1
+        except Exception: pass
+    return d
+
+def shape_point(phy,down,eui,radio=None):
     s=shape(phy,down)
     if s is None: return None
     p=(Point("adr_downlink" if down else "adr_uplink").tag("dev_eui",eui)
@@ -109,9 +151,15 @@ def shape_point(phy,down,eui):
        .field("fport",int(s["fport"])).field("phy_len",int(s["phy_len"])))
     if down: p=p.field("fpending",int(s["fpending"]))
     else:    p=p.field("adr_ack_req",int(s["adr_ack_req"]))
+    if radio is not None:
+        p=(p.field("freq_hz",int(radio["freq_hz"])).field("channel",int(radio["channel"]))
+            .field("sf",int(radio["sf"])).field("bw_hz",int(radio["bw_hz"]))
+            .field("ts_src",int(radio["ts_src"])))
+        if radio["ts_ns"] is not None:
+            p=p.time(radio["ts_ns"],WritePrecision.NS)
     return p
 
-def linkadr_points(phy,down,eui):
+def linkadr_points(phy,down,eui,radio=None):
     pts=[]
     for cid,args in mac_commands(phy,down):
         if cid!=0x03: continue
@@ -126,6 +174,13 @@ def linkadr_points(phy,down,eui):
                 .field("status",int(st)).field("chmask_ack",int(st&1)).field("datarate_ack",int((st>>1)&1))
                 .field("power_ack",int((st>>2)&1)).field("nack",int(0 if (st&7)==7 else 1))
                 .field("fcnt",int(fcnt(phy))))
+    # DEC-040. Stamped from the same source as the shape point so a frame's rows never
+    # straddle two clocks. This does NOT fix the DEC-036 collapse: two LinkADRReq in one
+    # downlink come from ONE frame and therefore share one timestamp, so the second still
+    # overwrites the first. linkadr_exchange_count is summed from
+    # adr_downlink.linkadr_count for that reason and remains so.
+    if radio is not None and radio["ts_ns"] is not None:
+        pts=[p.time(radio["ts_ns"],WritePrecision.NS) for p in pts]
     return pts
 
 def selftest():
@@ -186,6 +241,45 @@ def selftest():
     print("    discriminant MUST be conditioned on ack==0 AND on the answered uplink")
     print("    carrying adr_ack_req==1, or every confirmed uplink is a false positive.")
 
+    print("frame 6: SYNTHESISED uplink frame log -- radio fields + ns_time (DEC-040)")
+    fl=frame_pb2.UplinkFrameLog()
+    fl.tx_info.frequency=904500000
+    fl.tx_info.modulation.lora.spreading_factor=7
+    fl.tx_info.modulation.lora.bandwidth=125000
+    rx=fl.rx_info.add(); rx.channel=3
+    rx.ns_time.seconds=1788114000; rx.ns_time.nanos=123456789
+    fl.time.seconds=1788114001
+    d=radio_of(fl,False)
+    chk("freq_hz",d["freq_hz"],904500000); chk("channel",d["channel"],3)
+    chk("sf",d["sf"],7); chk("bw_hz",d["bw_hz"],125000)
+    chk("ts_src 0=ns_time",d["ts_src"],0)
+    chk("ts_ns from ns_time",d["ts_ns"],1788114000123456789)
+
+    print("frame 7: SYNTHESISED uplink with NO ns_time -- must fall back AND SAY SO")
+    f2=frame_pb2.UplinkFrameLog()
+    f2.tx_info.frequency=903900000
+    r2=f2.rx_info.add(); r2.channel=0
+    f2.time.seconds=1788114002; f2.time.nanos=500000000
+    d2=radio_of(f2,False)
+    chk("ts_src 1=frame log",d2["ts_src"],1)
+    chk("ts_ns from frame log",d2["ts_ns"],1788114002500000000)
+    chk("channel still read",d2["channel"],0)
+
+    print("frame 8: SYNTHESISED downlink -- no rx_info, so channel MUST stay -1")
+    dl=frame_pb2.DownlinkFrameLog()
+    dl.tx_info.frequency=923300000
+    dl.tx_info.modulation.lora.spreading_factor=7
+    dl.tx_info.modulation.lora.bandwidth=500000
+    dl.time.seconds=1788114003
+    d3=radio_of(dl,True)
+    chk("dl freq_hz",d3["freq_hz"],923300000); chk("dl bw_hz",d3["bw_hz"],500000)
+    chk("dl channel absent",d3["channel"],-1)
+    chk("dl ts_src 1=frame log",d3["ts_src"],1)
+
+    print("frame 9: EMPTY frame log -- no clock at all must be DECLARED, not guessed")
+    d4=radio_of(frame_pb2.UplinkFrameLog(),False)
+    chk("ts_ns none",d4["ts_ns"],None); chk("ts_src 2=ingest",d4["ts_src"],2)
+
     print("\nSELFTEST %s"%("FAILED: %s"%fails if fails else "PASS"))
     return 1 if fails else 0
 
@@ -202,8 +296,11 @@ def dryrun(r,n):
                 except Exception: continue
                 phy=bytes(m.phy_payload)
                 s=shape(phy,down)
+                rr=radio_of(m,down)
                 if s:
                     tag="down" if down else "up"
+                    print("  RADIO eui=%s dir=%s freq=%d chan=%d sf=%d bw=%d ts_src=%d"
+                          %(eui,tag,rr["freq_hz"],rr["channel"],rr["sf"],rr["bw_hz"],rr["ts_src"]))
                     if not down and s["adr_ack_req"]:
                         adrack+=1
                         print("  ADRACKREQ eui=%s fcnt=%d"%(eui,s["fcnt"]))
@@ -266,9 +363,10 @@ def live(r,w):
                     phy=bytes(m.phy_payload)
                     s=shape(phy,down)
                     pts=[]
-                    sp=shape_point(phy,down,eui)
+                    rr=radio_of(m,down)
+                    sp=shape_point(phy,down,eui,rr)
                     if sp is not None: pts.append(sp)
-                    la=linkadr_points(phy,down,eui)
+                    la=linkadr_points(phy,down,eui,rr)
                     pts.extend(la)
                     if not pts: continue
                     try:
