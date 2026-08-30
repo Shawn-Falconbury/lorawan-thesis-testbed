@@ -164,6 +164,7 @@ def window_features(w, downlinks, control, dense_by_key, session_bounds):
     # within a session-anchored window, so the flag is the window index instead: the
     # first window of a session is the one that contains its start.
     sess["session_start_in_window"] = 1 if w["w_index"] == 0 else 0
+    sess_start = sess["session_start_in_window"]
 
     elicited = any(int(u.get("adr_ack_req", 0)) == 1 for u in ups)
     shape = downlink_shape_features(dls, elicited)
@@ -196,9 +197,21 @@ def window_features(w, downlinks, control, dense_by_key, session_bounds):
         "chmask_ack_min": min([int(a.get("chmask_ack", 1)) for a in ans]) if ans else None,
         "power_ack_min": min([int(a.get("power_ack", 1)) for a in ans]) if ans else None,
 
-        "txpower_delta": (txps[-1] - txps[0]) if txps else None,
-        "txpower_final": txps[-1] if txps else None,
-        "burst_len": len(reqs),
+        # TX-power family: SESSION-ANCHORED STRATUM ONLY (DEC-037 consequence 1).
+        # Outside it the attack arm receives no LinkADRReq at all (DEC-009 backoff), so
+        # the feature is undefined rather than missing -- and a model that treats
+        # missingness as a category would separate on the ABSENCE, not on TX power.
+        # Same trap as dr_gap. The sentinel is adr_exchange_present, per section 2.3.
+        "txpower_final": (txps[-1] if txps else None) if sess_start else None,
+        # RETIRED as a model feature, kept as a diagnostic. Benign keepalive windows
+        # give delta 0 BY CONSTRUCTION -- the keepalive LinkADRReq re-states the
+        # converged value rather than stepping -- colliding with the attack value of 0.
+        # A colliding axis is not inert: it pulls the two populations together under an
+        # RBF kernel. Measured attack 0 and 2 against benign 0, 7 and 9 (DEC-037).
+        "diag_txpower_delta": (txps[-1] - txps[0]) if txps else None,
+        # Also diagnostic: counted from adr_control, which DEC-036 shows undercounts by
+        # one per multi-LinkADR downlink. linkadr_exchange_count supersedes it.
+        "diag_burst_len": len(reqs),
         "commanded_dr": drs[-1] if drs else None,
         "actual_dr": actual_dr,
         "dr_gap": (drs[-1] - actual_dr) if (drs and actual_dr is not None) else None,
@@ -208,6 +221,84 @@ def window_features(w, downlinks, control, dense_by_key, session_bounds):
     row["stratum"] = stratum(defy, bool(row["session_start_in_window"]),
                              bool(row.get("dl_present")))
     return row
+
+
+# ------------------------------------------------- what a model is allowed to see
+# An explicit allowlist, not a denylist. Every feature that reached a model in this
+# study had to be named here first. The three things this prevents have each already
+# happened once in some form:
+#
+#   1. A LABEL leaking in as a feature. defy, mechanism, episode and stratum are ground
+#      truth; a model that sees them scores perfectly and means nothing.
+#   2. A feature the DETECTOR CANNOT ACTUALLY OBSERVE. Device-side rfpower arrives over
+#      the AT interface on USB. It corroborates the server-side discriminant beautifully
+#      and a network-server detector cannot see it (Run 003).
+#   3. A feature MEASURED NOT TO SEPARATE being shipped anyway. diag_txpower_delta
+#      collides at 0 on both arms (DEC-037) and actively degrades an RBF boundary.
+
+MODEL_FEATURES = [
+    "uplinks_in_window",
+    "adr_exchange_present",
+    "linkadr_exchange_count",
+    "adr_ack_req_in_window",
+    "nack_ratio",
+    "datarate_ack_min",
+    "chmask_ack_min",
+    "power_ack_min",
+    "txpower_final",
+    "commanded_dr",
+    "actual_dr",
+    "dr_gap",
+    "session_start_in_window",
+    "secs_since_session_start",
+    "dl_present",
+    "dl_fopts_len",
+    "dl_mac_count",
+    "dl_linkadr_count",
+    "dl_bare_at_adrackreq",
+]
+
+NEVER_MODEL = dict([
+    ("defy", "ground truth (DEC-010)"),
+    ("mechanism", "ground truth"),
+    ("episode", "ground truth"),
+    ("gt_devaddr", "ground truth"),
+    ("stratum", "the label itself"),
+    ("e006_clean", "an exclusion decision, not an observation"),
+    ("e006_values", "an exclusion decision, not an observation"),
+    ("session_id", "an identifier; would leak device and run"),
+    ("rfpower", "device-side, over USB -- a network-server detector cannot see it"),
+    ("diag_txpower_delta", "measured NOT to separate at window level (DEC-037)"),
+    ("diag_burst_len", "undercounts via the DEC-036 collapse; superseded by "
+                       "linkadr_exchange_count"),
+])
+
+# DEC-037 consequence 3. The ablation target is actual_dr, NOT dr_gap alone: dr_gap is
+# undefined on the attack arm (no LinkADRReq, so no commanded_dr) and separates only as
+# None-versus-0, which is separation on MISSINGNESS. Removing dr_gap while leaving
+# actual_dr in place would leave the confound entirely intact.
+DR_ABLATION = ("actual_dr", "dr_gap", "commanded_dr")
+
+
+def model_matrix(rows, ablate_dr=False):
+    """Restrict feature rows to the allowlist. Raises if a barred key is present.
+
+    Ablation removes the FEATURE, not the CONFOUND. Downlink shape and DR state are
+    perfectly correlated across all 8 keepalive events in this testbed, so an ablated
+    result shows the detector does not NEED DR features -- it cannot show the detector
+    would survive where DR features fail. That claim rests on the structural argument
+    and is not measurable here (DEC-016, OPEN-J).
+    """
+    keep = [f for f in MODEL_FEATURES if not (ablate_dr and f in DR_ABLATION)]
+    out = []
+    for r in rows:
+        leaked = sorted(set(r) & set(NEVER_MODEL) & set(keep))
+        if leaked:
+            raise ValueError(
+                "Barred key(s) in the model feature set: %s" % ", ".join(
+                    "%s (%s)" % (k, NEVER_MODEL[k]) for k in leaked))
+        out.append(dict((f, r.get(f)) for f in keep))
+    return out, {"n_features": len(keep), "ablated": sorted(set(MODEL_FEATURES) - set(keep))}
 
 
 # ---------------------------------------------------------------- build
