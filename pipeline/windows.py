@@ -1,0 +1,277 @@
+#!/usr/bin/env python3
+"""Device-time-window builder and the G2 window-length sweep.
+
+Consumes influx.py, labels with groundtruth.py, and emits one row per device per
+window -- the DEC-006 unit of observation. G2 sweeps 5 / 15 / 60 min. 6 hr is dropped:
+the attack dilutes past uselessness.
+
+THREE CHOICES MADE HERE, ALL OF WHICH CHANGE THE ANSWER
+=======================================================
+
+1. WINDOWS ARE ANCHORED TO SESSION START, NOT WALL CLOCK.
+
+   DEC-017 requires episode length to be an exact multiple of window length so each
+   episode yields exactly ONE window containing the session start plus a known count of
+   others. That property only holds if the window grid begins at the session start.
+   On a wall-clock grid a 70-minute arm beginning at 23:22:27 straddles the boundaries
+   and the session-start window drifts across the sweep -- so window length and stratum
+   size would move together and the two sweeps would contaminate each other, which is
+   precisely what DEC-017 says to avoid.
+
+   For a benign node that never rejoins there is one session, so this degrades to
+   anchoring on its first observed frame. Set anchor="wallclock" to compare.
+
+2. PARTIAL TRAILING WINDOWS ARE DROPPED, AND COUNTED.
+
+   Run 003 arms are 70 min. That is an exact multiple of 5 min (14 windows) but NOT of
+   15 or 60, which leave a 10-minute remainder. A 10-minute window scored against
+   60-minute windows has different variance in every count feature, so keeping it would
+   put a systematically noisier row in one arm of the comparison. Dropped and reported,
+   never silently absorbed.
+
+3. EXCLUSIONS MUST BE BYPASSED EXPLICITLY, BY NAME, WITH A COUNT.
+
+   Run 003 is excluded from the baseline by E-011 as KIND_EXPERIMENT -- a real
+   observation of the wrong population. G2 wants exactly that population. So the caller
+   names the entries it is deliberately consuming and the report states how many rows
+   each admitted. A blanket "ignore exclusions for this build" flag would make an
+   accidental inclusion look identical to a deliberate one.
+
+FEATURE SOURCING, WHERE IT IS NOT OBVIOUS
+=========================================
+linkadr_exchange_count comes from adr_downlink.linkadr_count, NOT from counting
+adr_control rows. Two LinkADRReq in one US915 downlink share dev_eui, cmd and write
+timestamp, so InfluxDB keeps only the last -- adr_control undercounts by one per
+multi-LinkADR downlink, measured at 4 lost across Run 003. See influx.py hazard 2.
+
+dr_gap needs the ACTUAL data rate, which no collector measurement carries. It is
+derived from network_stats.spreading_factor: US915 uplink DR0..DR3 are SF10..SF7 at
+125 kHz, so dr = 10 - sf. That is server-observable, unlike device-side rfpower, which
+arrives over USB and must never reach a model.
+"""
+import argparse
+import datetime as dt
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import influx
+from features import stratum, defy_flag, apply_e006, session_features, downlink_shape_features
+from exclusions import EXCLUSIONS
+from groundtruth import load, summarise, attach_defy
+from join import normalise_device_key
+
+CANON = influx.CANON_KEY
+
+
+def dr_from_sf(sf):
+    """US915 uplink: DR0=SF10, DR1=SF9, DR2=SF8, DR3=SF7, all BW125."""
+    sf = int(sf)
+    return 10 - sf if 7 <= sf <= 10 else None
+
+
+# ---------------------------------------------------------------- binning
+def bin_windows(rows, window_secs, anchor="session", drop_partial=True):
+    """Group uplink rows into fixed windows. Returns (windows, report)."""
+    groups = {}
+    for r in rows:
+        k = (r[CANON], r["session_id"]) if anchor == "session" else (r[CANON], None)
+        groups.setdefault(k, []).append(r)
+
+    windows, dropped = [], 0
+    for k, rs in sorted(groups.items(), key=lambda kv: (str(kv[0][0]), str(kv[0][1]))):
+        rs.sort(key=lambda r: r["_time"])
+        if anchor == "session":
+            base = rs[0]["_time"]
+        else:
+            t0 = rs[0]["_time"]
+            base = t0.replace(minute=0, second=0, microsecond=0)
+        span = (rs[-1]["_time"] - base).total_seconds()
+        n_full = int(span // window_secs) + 1
+        buckets = {}
+        for r in rs:
+            i = int((r["_time"] - base).total_seconds() // window_secs)
+            buckets.setdefault(i, []).append(r)
+        last = max(buckets)
+        for i in sorted(buckets):
+            ws = base + dt.timedelta(seconds=i * window_secs)
+            we = ws + dt.timedelta(seconds=window_secs)
+            # A window is partial when the data ends before the window does.
+            partial = (i == last) and (rs[-1]["_time"] < we - dt.timedelta(seconds=1))
+            if partial and drop_partial:
+                dropped += 1
+                continue
+            windows.append({
+                CANON: k[0], "session_id": k[1], "w_index": i,
+                "w_start": ws, "w_end": we, "uplinks": buckets[i],
+            })
+    return windows, {"windows": len(windows), "partial_dropped": dropped}
+
+
+def session_bounds(uplinks):
+    """{session_id: (first_uplink_time, next_session_start_exclusive)}.
+
+    The upper bound of the last session on a device is open, represented as a far-future
+    datetime rather than None so callers cannot forget to handle the sentinel.
+    """
+    FAR = dt.datetime(2100, 1, 1, tzinfo=dt.timezone.utc)
+    per_dev = {}
+    for u in uplinks:
+        per_dev.setdefault(u[CANON], {}).setdefault(u["session_id"], []).append(u["_time"])
+    out = {}
+    for dev, sess in per_dev.items():
+        order = sorted(sess, key=lambda s: min(sess[s]))
+        for i, sid in enumerate(order):
+            lo = min(sess[sid])
+            hi = min(sess[order[i + 1]]) if i + 1 < len(order) else FAR
+            out[sid] = (lo, hi)
+    return out
+
+
+# ---------------------------------------------------------------- features
+def window_features(w, downlinks, control, dense_by_key, session_bounds):
+    """One feature row for one device-time-window.
+
+    THE WINDOW IS CLIPPED TO ITS SESSION. Selecting downlinks by device and time alone
+    lets the trailing window of one session inhale the NEXT session start burst: Run 003
+    episode 1 runs 70 min, its 60-75 min window ends at 00:37, and episode 2 joins at
+    00:32:59. Measured before the clip, episode 1 window 4 reported the honest arm
+    convergence values -- linkadr 4, txpower_delta 9, datarate_ack 1 -- inside an ATTACK
+    window, and the sustained-regime discriminant stopped separating.
+
+    A downlink belongs to whichever session was live when the server sent it, so the
+    upper bound is the next session start on that device, exclusive -- not the nominal
+    window end. Dropping partial windows hid this rather than fixing it.
+    """
+    ups = w["uplinks"]
+    t0, t1 = w["w_start"], w["w_end"]
+    dev = w[CANON]
+    s_lo, s_hi = session_bounds[w["session_id"]]
+    t0 = max(t0, s_lo)
+    t1 = min(t1, s_hi)
+
+    dls = [d for d in downlinks if d[CANON] == dev and t0 <= d["_time"] < t1]
+    ctl = [c for c in control if c[CANON] == dev and t0 <= c["_time"] < t1]
+    reqs = sorted([c for c in ctl if c.get("cmd") == "LinkADRReq"], key=lambda c: c["_time"])
+    ans = sorted([c for c in ctl if c.get("cmd") == "LinkADRAns"], key=lambda c: c["_time"])
+
+    clean, vals = apply_e006(ups, flag_key="defy")
+    defy = defy_flag(dev, str(ups[-1]["defy"]) if ups and ups[-1].get("defy") is not None else None)
+
+    sess = session_features(ups, t0, devaddr_key="session_id")
+    # session_features detects a change in the keyed column; session_id is constant
+    # within a session-anchored window, so the flag is the window index instead: the
+    # first window of a session is the one that contains its start.
+    sess["session_start_in_window"] = 1 if w["w_index"] == 0 else 0
+
+    elicited = any(int(u.get("adr_ack_req", 0)) == 1 for u in ups)
+    shape = downlink_shape_features(dls, elicited)
+
+    # Exchange count from the DOWNLINK, never from counting adr_control rows.
+    linkadr_exchanges = sum(int(d.get("linkadr_count", 0)) for d in dls)
+    nacks = [1 - int(a.get("datarate_ack", 1)) for a in ans]
+
+    txps = [int(r.get("commanded_txpower", 0)) for r in reqs]
+    drs = [int(r.get("commanded_dr", 0)) for r in reqs]
+
+    sfs = [dr_from_sf(d["spreading_factor"])
+           for d in dense_by_key.get(dev, []) if t0 <= d["_time"] < t1]
+    sfs = [s for s in sfs if s is not None]
+    actual_dr = max(set(sfs), key=sfs.count) if sfs else None
+
+    row = {
+        CANON: dev, "session_id": w["session_id"], "w_index": w["w_index"],
+        "w_start": t0, "w_end": t1,
+        "uplinks_in_window": len(ups),
+        "defy": defy, "mechanism": ups[-1].get("mechanism") if ups else None,
+        "episode": ups[-1].get("episode") if ups else None,
+        "e006_clean": 1 if clean else 0, "e006_values": sorted(str(v) for v in vals),
+
+        "adr_exchange_present": 1 if (reqs or ans) else 0,
+        "linkadr_exchange_count": linkadr_exchanges,
+        "adr_ack_req_in_window": 1 if elicited else 0,
+        "nack_ratio": (sum(nacks) / len(nacks)) if nacks else 0.0,
+        "datarate_ack_min": min([int(a.get("datarate_ack", 1)) for a in ans]) if ans else None,
+        "chmask_ack_min": min([int(a.get("chmask_ack", 1)) for a in ans]) if ans else None,
+        "power_ack_min": min([int(a.get("power_ack", 1)) for a in ans]) if ans else None,
+
+        "txpower_delta": (txps[-1] - txps[0]) if txps else None,
+        "txpower_final": txps[-1] if txps else None,
+        "burst_len": len(reqs),
+        "commanded_dr": drs[-1] if drs else None,
+        "actual_dr": actual_dr,
+        "dr_gap": (drs[-1] - actual_dr) if (drs and actual_dr is not None) else None,
+    }
+    row.update(sess)
+    row.update(shape)
+    row["stratum"] = stratum(defy, bool(row["session_start_in_window"]),
+                             bool(row.get("dl_present")))
+    return row
+
+
+# ---------------------------------------------------------------- build
+def build(qa, start, stop, window_secs, dev_eui, gt_path, gt_host,
+          admit_exclusions=(), anchor="session", drop_partial=True):
+    ups = influx.fetch_uplinks(qa, start, stop, dev_eui)
+    dls = influx.fetch_downlinks(qa, start, stop, dev_eui)
+    ctl = influx.fetch_adr_control(qa, start, stop, dev_eui)
+    dense = influx.fetch_dense(qa, start, stop, dev_eui)
+
+    dense, sparse, jrep = normalise_device_key(dense, ups + ctl + dls)
+    rec = influx.reconcile_linkadr(dls, ctl, strict=True)
+
+    admitted = {}
+    for e in EXCLUSIONS:
+        if e.eid in admit_exclusions:
+            admitted[e.eid] = sum(1 for u in ups if e.covers(u.get(CANON), u.get("_time")))
+
+    influx.assign_sessions(ups)
+    gt = summarise(load(gt_path, gt_host))
+    grep = attach_defy(ups, gt)
+
+    wins, brep = bin_windows(ups, window_secs, anchor, drop_partial)
+    dense_by_key = {}
+    for d in dense:
+        dense_by_key.setdefault(d[CANON], []).append(d)
+
+    bounds = session_bounds(ups)
+    rows = [window_features(w, dls, ctl, dense_by_key, bounds) for w in wins]
+    return rows, {"join": jrep, "linkadr": rec, "groundtruth": grep,
+                  "binning": brep, "exclusions_admitted": admitted}
+
+
+def sweep(gt_path, gt_host, lengths=(300, 900, 3600)):
+    start, stop, node2 = influx.RUN003
+    qa = influx.query_api()
+    print("G2 window-length sweep -- Run 003, STM32-Node2, session-anchored\n")
+    for secs in lengths:
+        rows, rep = build(qa, start, stop, secs, node2, gt_path, gt_host,
+                          admit_exclusions=("E-011",))
+        strata = {}
+        for r in rows:
+            strata[r["stratum"]] = strata.get(r["stratum"], 0) + 1
+        allzero = sum(1 for r in rows if r["linkadr_exchange_count"] == 0
+                      and not r["adr_ack_req_in_window"])
+        print("=== %d min ===" % (secs // 60))
+        print("  windows %d   partial dropped %d   E-011 rows admitted %d"
+              % (len(rows), rep["binning"]["partial_dropped"],
+                 rep["exclusions_admitted"].get("E-011", 0)))
+        print("  strata: %s" % strata)
+        print("  windows with NO control-plane evidence at all: %d (%.0f%%)"
+              % (allzero, 100.0 * allzero / len(rows) if rows else 0))
+        print("  E-006 unclean: %d" % sum(1 for r in rows if not r["e006_clean"]))
+        print()
+    return 0
+
+
+if __name__ == "__main__":
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--sweep", action="store_true")
+    ap.add_argument("--gt-host", default="pi3")
+    ap.add_argument("--gt-path",
+                    default="lorawan-data/runs/2026-08-30-run-003/adr_abuse_groundtruth_run003.jsonl")
+    a = ap.parse_args()
+    if a.sweep:
+        sys.exit(sweep(a.gt_path, a.gt_host))
+    print(__doc__)
