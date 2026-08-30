@@ -1,0 +1,174 @@
+"""Authoritative exclusion table, encoded.
+
+The prose list lives in the vault at `30 Data Collection/Data Hygiene and Exclusions`.
+This module is its executable form; that note's `In pipeline?` column is the audit that
+the two agree.
+
+Why this exists rather than filters written inline at each call site: a rule that lives
+only in prose gets applied inconsistently, or not at all, six months later.
+
+Standing rule 4 is what this file is shaped around. A COVERAGE GAP and GENUINE CONVERGED
+SILENCE look identical in the data and mean opposite things:
+
+  DEC-006  absence of LinkADRReq while the collector was UP    -> feature value 0
+  rule 4   absence while the collector was DOWN                -> NO INFORMATION
+
+Encoding an outage as a run of well-behaved benign windows injects fabricated benign data
+into the training set. Gaps are KIND_GAP and are dropped, never zero-filled.
+"""
+import datetime as dt
+
+UTC = dt.timezone.utc
+CDT = dt.timezone(dt.timedelta(hours=-5))
+
+
+def _at(y, m, d, hh, mm, ss=0, tz=UTC):
+    return dt.datetime(y, m, d, hh, mm, ss, tzinfo=tz).astimezone(UTC)
+
+
+# ---------------------------------------------------------------- device roster
+# DevEUIs live in the UNTRACKED pipeline/roster.py (see roster.sample.py). They are
+# identifying literals and one of the six patterns the secrets gate exists to keep out
+# of the repository. Indirection, not deletion: the module still works.
+# Identity confirmed ON AIR from the compiled application payload (DEC-032), read from
+# ChirpStack's decrypted uplink events -- not assumed from a wiring diagram.
+from roster import (STM32_NODE1, STM32_NODE2, RAK4631_NODE2, RAK4631_NODE3,
+                    T1000A_NODE1, HELTEC_1, HELTEC_2, LILYGO_1, LILYGO_0)
+
+SKETCH_NODES = [HELTEC_1, HELTEC_2, LILYGO_1, LILYGO_0]
+
+# Not a device. ChirpStack logs a DUPLICATE copy of some successfully-attributed uplinks
+# under a zero DevEUI -- three of the four sketch nodes, sporadically (DEC-031). The
+# frames are NOT lost: every fcnt checked is present in network_stats. But the collector
+# tails every device:*:stream:frame key, so these rows reach adr_uplink and never reach
+# network_stats, and would trip the DEC-029 row-count assertion correctly but spuriously
+# -- which is how a good assertion gets muted. Filtered as a NAMED, COUNTED exclusion.
+ZERO_EUI = "0000000000000000"
+
+ALL_DEVICES = None          # scope sentinel
+
+KIND_EXPERIMENT = "experiment"   # deliberate traffic; real observation, wrong population
+KIND_CUTOVER    = "cutover"      # config changed; the two sides are not comparable
+KIND_GAP        = "gap"          # NOTHING WAS OBSERVED. Never zero-fill. Rule 4.
+KIND_ARTIFACT   = "artifact"     # bring-up / contention; not an observation of baseline
+
+
+class Exclusion(object):
+    def __init__(self, eid, start, end, scope, kind, exact, reason):
+        self.eid, self.start, self.end = eid, start, end
+        self.scope, self.kind, self.exact, self.reason = scope, kind, exact, reason
+
+    def covers(self, dev_eui, ts):
+        if self.scope is not ALL_DEVICES and dev_eui not in self.scope:
+            return False
+        if self.start is not None and ts < self.start:
+            return False
+        if self.end is not None and ts > self.end:
+            return False
+        return True
+
+    def __repr__(self):
+        return "<%s %s>" % (self.eid, self.kind)
+
+
+EXCLUSIONS = [
+    Exclusion("E-001", _at(2026, 8, 16, 10, 56, 0, CDT), _at(2026, 8, 16, 10, 59, 0, CDT),
+              ALL_DEVICES, KIND_ARTIFACT, True,
+              "Collector validation traffic - synthetic, not benign behaviour."),
+
+    # Bounds were never pulled from the journal. Encoded INEXACT deliberately; see
+    # assert_inexact_are_subsumed(), which refuses to build unless E-003 swallows it.
+    Exclusion("E-002", None, _at(2026, 8, 22, 0, 0, 0, UTC),
+              ALL_DEVICES, KIND_GAP, False,
+              "Collector down / crash-looping ~2.8 days before the DEB1 reboot. "
+              "A COVERAGE GAP, not an observation of silence."),
+
+    Exclusion("E-003", None, _at(2026, 8, 21, 22, 11, 0, CDT),
+              ALL_DEVICES, KIND_CUTOVER, True,
+              "Payload-length cutover 12 B -> 8 B (DEC-012). Payload size is a feature, "
+              "so the two sides are not comparable and must never share a dataset."),
+
+    Exclusion("E-004", _at(2026, 8, 21, 20, 59, 0, CDT), _at(2026, 8, 21, 21, 50, 0, CDT),
+              [STM32_NODE2], KIND_EXPERIMENT, False,
+              "G1 / DEC-009 / DEC-011 on-air testing, plus three forced rejoins."),
+
+    Exclusion("E-005", _at(2026, 8, 21, 21, 46, 0, CDT), _at(2026, 8, 21, 21, 50, 0, CDT),
+              [STM32_NODE2], KIND_EXPERIMENT, False,
+              "Episode-driver smoke test at a NON-STANDARD 15 s cadence. Burst spans do "
+              "not transfer across cadences."),
+
+    # E-006 is STANDING, not a date range. Applied by apply_e006() in features.py.
+
+    Exclusion("E-007", _at(2026, 8, 29, 9, 54, 0, CDT), _at(2026, 8, 29, 9, 54, 30, CDT),
+              [STM32_NODE1], KIND_ARTIFACT, True,
+              "Serial contention on the control node: an AT probe was opened while "
+              "lora-uplinker held the port and the service swallowed two replies."),
+
+    # Widened 2026-08-30. The note recorded ~10:05-10:12, but DEC-019 observed a SECOND
+    # convergence burst at 10:43 CDT that the original bound left outside -- it would
+    # have entered a clean dataset while still being bring-up. Widening is conservative.
+    Exclusion("E-008", _at(2026, 8, 29, 10, 5, 0, CDT), _at(2026, 8, 29, 10, 45, 0, CDT),
+              [RAK4631_NODE2], KIND_ARTIFACT, True,
+              "Multi-port driver bring-up (DEC-018): test run, service cutover and two "
+              "forced rejoins from the unconditional AT+BAND write. Widened to include "
+              "the 10:43 CDT burst."),
+
+    Exclusion("E-009", None, None, list(SKETCH_NODES), KIND_CUTOVER, False,
+              "PENDING - bounds set at the bench-block reflash (DEC-022/DEC-030). Sketch "
+              "nodes send 12 B on fPort 1 until reflashed to 8 B on fPort 2."),
+
+    Exclusion("E-010", _at(2026, 8, 29, 17, 21, 23, UTC), _at(2026, 8, 29, 19, 42, 37, UTC),
+              [STM32_NODE2], KIND_EXPERIMENT, True,
+              "Gate G1b (DEC-025/DEC-026). Deliberate experiment traffic."),
+
+    Exclusion("E-011", _at(2026, 8, 29, 23, 21, 53, UTC), _at(2026, 8, 30, 4, 4, 17, UTC),
+              [STM32_NODE2], KIND_EXPERIMENT, True,
+              "Run 003 (DEC-030), the G2 input. Bounds closed from the run_end record, "
+              "not from intent."),
+
+    Exclusion("C-001", None, _at(2026, 8, 21, 22, 11, 0, CDT),
+              [STM32_NODE2], KIND_EXPERIMENT, True,
+              "Attack node left at DR0 in Mechanism B state. Label RESOLVED as attack "
+              "signal - KEEP the points, exclude from the BENIGN baseline only."),
+]
+
+
+def e003_floor():
+    return next(e for e in EXCLUSIONS if e.eid == "E-003").end
+
+
+def assert_inexact_are_subsumed():
+    """An exclusion with unknown bounds cannot be filtered. Refuse to pretend otherwise.
+
+    E-002's bounds were never recovered from the journal. That is survivable ONLY because
+    E-003 excludes everything before 2026-08-21 22:11 CDT and therefore swallows it whole,
+    along with E-001, E-004, E-005 and C-001. This proves that rather than assuming it: if
+    E-003 is ever narrowed, the build stops here instead of silently admitting an
+    unbounded coverage gap.
+    """
+    floor = e003_floor()
+    unresolved = []
+    for e in EXCLUSIONS:
+        if e.exact or e.eid == "E-003":
+            continue
+        # A TOTAL exclusion -- both bounds open -- is safe despite being inexact: it
+        # removes every row in its scope, so no unbounded window can leak through. That
+        # is E-009: the sketch nodes are excluded ENTIRELY until the bench-block reflash
+        # sets its bounds. Conservative, and it fails in the safe direction.
+        if e.start is None and e.end is None:
+            continue
+        # A HALF-OPEN inexact exclusion is only safe if something else covers it. That is
+        # E-002, whose bounds were never recovered from the journal.
+        if e.end is None or e.end > floor:
+            unresolved.append(e.eid)
+    if unresolved:
+        raise AssertionError(
+            "Inexact exclusions not subsumed by the E-003 floor (%s): %s. Resolve their "
+            "bounds before building a clean dataset." % (floor.isoformat(), unresolved))
+    return floor
+
+
+def subsumed_by_e003():
+    floor = e003_floor()
+    return [e.eid for e in EXCLUSIONS
+            if e.eid != "E-003" and e.end is not None and e.end <= floor]

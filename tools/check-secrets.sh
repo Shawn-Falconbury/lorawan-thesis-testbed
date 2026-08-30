@@ -29,11 +29,39 @@ check () {
 }
 
 check 'OTAA root key values' 'nwkKey\[\] *= *\{ *0x|appKey\[\] *= *\{ *0x|NwkKey=[0-9A-Fa-f]{32}|AppKey=[0-9A-Fa-f]{32}'
+# DevEUI check is in TWO parts.
+# 1. Syntactic: the C and AT forms. Narrow, and deliberately so.
+# 2. Value-based: the real fleet EUIs, read from the UNTRACKED pipeline/roster.py.
+#
+# A purely syntactic widening to any quoted 16-hex literal was tried on 2026-08-30 and
+# REVERTED: it fired on four files and every one was a false positive -- the zero-EUI
+# sentinel, sample placeholders, synthetic payload bytes in a selftest, and a stock
+# gateway EUI in an upstream .example. Zero true positives. A gate that cries wolf is
+# one you learn to ignore; match secret VALUES, not shapes.
 check 'DevEUI literals'      'devEUI *= *0x[0-9A-Fa-f]{16}|DevEUI=[0-9A-Fa-f]{16}'
 check 'personal email'       '@gmail\.com'
 check 'absolute home paths'  '/home/[a-z]+'
 check 'internal hosts / IPs' '0x5\.net|172\.18\.[0-9]'
 check 'lab hardware serials' '0670FF|0671FF|<usb-serial>|<usb-serial>'
+
+# --- DevEUI values, driven by the untracked roster -------------------------------
+# The nine fleet DevEUIs nearly reached a tracked file on 2026-08-30 because the
+# syntactic check above only matches the C and AT forms. This catches them by VALUE.
+# The gate file itself stays clean: the values are read from pipeline/roster.py, which
+# is gitignored.
+ROSTER="pipeline/roster.py"
+if [ -f "$ROSTER" ]; then
+  EUIS=$(grep -oE '"[0-9a-fA-F]{16}"' "$ROSTER" | tr -d '"' | sort -u)
+  if [ -n "$EUIS" ]; then
+    PAT=$(echo "$EUIS" | paste -sd'|' -)
+    check 'DevEUI values (roster)' "$PAT"
+  fi
+else
+  # A check that cannot run must SAY SO. Silently passing is the same failure as an
+  # absence that carries no information.
+  echo "SKIP  DevEUI values (roster) - $ROSTER absent, cannot verify"
+  RC=1
+fi
 
 if [ "$fail" -ne 0 ]; then
   echo

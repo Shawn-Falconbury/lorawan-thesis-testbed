@@ -35,3 +35,4 @@ __pycache__/
 *.bin
 *.elf
 *.hex
+pipeline/roster.py
