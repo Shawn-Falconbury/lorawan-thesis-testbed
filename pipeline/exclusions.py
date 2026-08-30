@@ -188,6 +188,21 @@ EXCLUSIONS = [
               "for its two-JoinEUI DevNonce history (48 nonces under one JoinEUI, 4 under "
               "another; every other device on the network server has exactly one)."),
 
+    # Registered BEFORE the drill started, end bound deliberately OPEN (the E-011
+    # pattern), so a drill that wedges the node cannot leave contaminated data unmarked.
+    # Close it from the OBSERVED end, never from intent.
+    Exclusion("E-014", _at(2026, 8, 30, 19, 25, 49, UTC), None,
+              [HELTEC_2], KIND_EXPERIMENT, False,
+              "Rejoin-after-session-loss drill (DEC-038). Server-side device_session "
+              "cleared on HELTEC-V3-Node2 to test whether a RadioLib sketch node DETECTS "
+              "a session it no longer has, rather than transmitting into the void. "
+              "Server-side delete preferred over clearing NVS nonces: DevNonce is "
+              "monotonic on v1.1 and a cleared device may be unable to rejoin at all. "
+              "HELT2 chosen because it is ADR-OFF, so its rejoin produces a join with NO "
+              "convergence burst (DEC-021), the cheapest disturbance available - and "
+              "because it has a PROVEN USB reflash recovery path, exercised 2026-08-30. "
+              "Its ADR-on sibling HELT1 is untouched, preserving the DEC-023 pair."),
+
     Exclusion("C-001", None, _at(2026, 8, 21, 22, 11, 0, CDT),
               [STM32_NODE2], KIND_EXPERIMENT, True,
               "Attack node left at DR0 in Mechanism B state. Label RESOLVED as attack "

@@ -102,6 +102,16 @@ DOWNLINK_FIELDS = {"ack", "adr", "fcnt", "fopts_len", "fpending", "fport",
                    "linkadr_count", "mac_count", "mtype", "phy_len"}
 DENSE_FIELDS = {"f_port", "frame_counter", "rssi", "snr", "spreading_factor"}
 
+# DEC-040, 2026-08-30. Added to adr_uplink / adr_downlink partway through the study, so
+# rows on either side of that boundary carry DIFFERENT field sets and BOTH are valid.
+# They are OPTIONAL rather than expected: requiring them would reject every pre-boundary
+# row (including all of Run 003, which the --verify reconciliation depends on), and
+# adding them to `expect` on the old rows is not possible retroactively -- the Redis
+# frame stream caps at 10 frames per device, so the values are simply gone.
+# Absence here means "written before the collector recorded radio metadata", which is
+# information, and ts_src distinguishes the clock in the rows that do carry them.
+RADIO_FIELDS = {"freq_hz", "channel", "sf", "bw_hz", "ts_src"}
+
 
 class InfluxLayerError(RuntimeError):
     pass
@@ -149,7 +159,7 @@ def _raw(qa, measurement, start, stop, key, dev_eui=None):
     return out
 
 
-def _regroup(raw, measurement, key_name, expect, group_extra=()):
+def _regroup(raw, measurement, key_name, expect, group_extra=(), optional=frozenset()):
     """Rebuild point-level rows from raw field records.
 
     Grouping is on (device, _time, *group_extra) -- NOT on _time alone. Asserts each
@@ -164,8 +174,10 @@ def _regroup(raw, measurement, key_name, expect, group_extra=()):
     partial = []
     for gk in sorted(groups, key=lambda g: (str(g[0]), g[1])):
         fields = groups[gk]
-        if set(fields) != expect:
-            partial.append((gk, sorted(set(expect) ^ set(fields))))
+        missing = expect - set(fields)
+        unknown = set(fields) - expect - optional
+        if missing or unknown:
+            partial.append((gk, {"missing": sorted(missing), "unknown": sorted(unknown)}))
             continue
         row = {"_measurement": measurement, key_name: gk[0], "_time": gk[1]}
         for i, e in enumerate(group_extra):
@@ -175,21 +187,23 @@ def _regroup(raw, measurement, key_name, expect, group_extra=()):
         rows.append(row)
     if partial:
         raise InfluxLayerError(
-            "%s: %d group(s) with an incomplete field set, e.g. %r. Each LinkADRAns "
-            "writes 6 fields and each LinkADRReq 5; a partial group means a write was "
-            "torn or the schema changed. Not silently dropped."
+            "%s: %d group(s) with a bad field set, e.g. %r. MISSING means a write was "
+            "torn; UNKNOWN means the collector schema changed and this module was not "
+            "updated -- add the new fields to the measurement's optional set (see "
+            "RADIO_FIELDS / DEC-040) rather than widening `expect`, which would reject "
+            "every pre-change row. Not silently dropped either way."
             % (measurement, len(partial), partial[:3]))
     return rows
 
 
 def fetch_uplinks(qa, start, stop, dev_eui=None):
     raw = _raw(qa, "adr_uplink", start, stop, CANON_KEY, dev_eui)
-    return _regroup(raw, "adr_uplink", CANON_KEY, UPLINK_FIELDS)
+    return _regroup(raw, "adr_uplink", CANON_KEY, UPLINK_FIELDS, optional=RADIO_FIELDS)
 
 
 def fetch_downlinks(qa, start, stop, dev_eui=None):
     raw = _raw(qa, "adr_downlink", start, stop, CANON_KEY, dev_eui)
-    return _regroup(raw, "adr_downlink", CANON_KEY, DOWNLINK_FIELDS)
+    return _regroup(raw, "adr_downlink", CANON_KEY, DOWNLINK_FIELDS, optional=RADIO_FIELDS)
 
 
 def fetch_adr_control(qa, start, stop, dev_eui=None):
