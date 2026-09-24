@@ -208,6 +208,21 @@ EXCLUSIONS = [
               "19:40:47Z. End set to 19:42:00Z, safely past full recovery. "
               "Result recorded in DEC-043."),
 
+    # Phase 2 (DEC-048). Registered BEFORE launch with the START bound set and the END
+    # deliberately OPEN -- the E-010/E-011 experiment pattern, NOT the E-013 cutover
+    # pattern. With end=None this covers every STM32-Node2 row from the start bound
+    # onward, so a crash mid-run cannot leave attack traffic unmarked. Close the end
+    # bound from the run_end record in the DEC-035 run file, never from intent.
+    # The start bound is the registration time, minutes BEFORE launch: the extra minutes
+    # are on a node that is silent by design outside episodes, so nothing is lost, and
+    # the error runs the conservative way.
+    Exclusion("E-015", _at(2026, 9, 24, 21, 6, 0, UTC), None,
+              [STM32_NODE2], KIND_EXPERIMENT, True,
+              "Phase 2 paired episode run (DEC-048): 60 x (mech_b, honest), 90 uplinks "
+              "per arm at 30 s, seed 20260924, order randomised within pair, fresh OTAA "
+              "join per episode. Deliberate experiment traffic -- the headline dataset, "
+              "NOT benign baseline. END BOUND OPEN until run_end is observed."),
+
     Exclusion("C-001", None, _at(2026, 8, 21, 22, 11, 0, CDT),
               [STM32_NODE2], KIND_EXPERIMENT, True,
               "Attack node left at DR0 in Mechanism B state. Label RESOLVED as attack "
