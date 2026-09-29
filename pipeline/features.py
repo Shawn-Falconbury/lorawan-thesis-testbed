@@ -10,6 +10,7 @@ event (DEC-027).
 """
 import argparse
 import datetime as dt
+import math
 import sys
 
 from exclusions import (EXCLUSIONS, ZERO_EUI, RAK4631_NODE2, STM32_NODE2, STM32_NODE1,
@@ -166,6 +167,127 @@ def downlink_shape_features(dl_rows, answered_adr_ack_req):
     }
 
 
+# ---------------------------------------------------------------- uplink metadata (2.2)
+class MetadataError(RuntimeError):
+    pass
+
+
+def lora_toa_ms(sf, bw_hz, phy_len, cr=1, preamble=8, explicit_header=True, crc=True):
+    """LoRa time-on-air (Semtech AN1200.13). DE on when a symbol exceeds 16 ms."""
+    tsym = (2 ** sf) / float(bw_hz) * 1000.0
+    de = 1 if tsym > 16.0 else 0
+    h = 0 if explicit_header else 1
+    num = 8 * phy_len - 4 * sf + 28 + (16 if crc else 0) - 20 * h
+    n_payload = 8 + max(int(math.ceil(num / (4.0 * (sf - 2 * de)))) * (cr + 4), 0)
+    return (preamble + 4.25) * tsym + n_payload * tsym
+
+
+def _mode(xs):
+    return max(set(xs), key=xs.count) if xs else None
+
+
+def uplink_metadata_features(ups, dense_rows):
+    """Feature Specification 2.2, one device-time-window. Label-free by construction.
+
+    TWO WRITERS, ONE CHECK. network_stats.spreading_factor and adr_uplink.sf come from
+    different processes; matched on frame counter they must agree, and a disagreement is
+    a real fault (Feature Spec 2.2), so it RAISES. freq_hz is not a feature: under the
+    fixed sub-band-2 plan it is a function of channel. It is ASSERTED against the plan.
+
+    DR COUPLING (DEC-058, measured on Run 005). sf, bw and time-on-air ARE the data rate
+    and sit in DR_ABLATION. Inter-arrival spread, RSSI variance and uplinks_in_window
+    carry it INDIRECTLY: an SF10->SF7 step shortens one reception-timestamped gap by the
+    airtime difference, and ADR TX-power steps move RSSI. They cannot be ablated
+    cleanly and are tagged in windows.DR_COUPLED_INDIRECT instead.
+    """
+    if not ups:
+        return {}
+    dense_by_fc = {}
+    for d in dense_rows:
+        dense_by_fc[int(d["frame_counter"])] = d
+    for u in ups:
+        if u.get("sf") is None:
+            raise MetadataError("adr_uplink row without sf -- pre-DEC-040 data cannot "
+                                "supply 2.2 and must not be windowed as if it could")
+        d = dense_by_fc.get(int(u["fcnt"]))
+        if d is not None and int(d["spreading_factor"]) != int(u["sf"]):
+            raise MetadataError("sf disagreement at f_cnt %s: adr_uplink %s, network_stats %s"
+                                % (u["fcnt"], u["sf"], d["spreading_factor"]))
+        ch, fr = int(u["channel"]), int(u["freq_hz"])
+        if not (0 <= ch <= 7 and fr == 903900000 + 200000 * ch):
+            raise MetadataError("channel %d / freq %d is off the sub-band 2 plan" % (ch, fr))
+
+    sfs = [int(u["sf"]) for u in ups]
+    bws = [int(u["bw_hz"]) for u in ups]
+    chans = [int(u["channel"]) for u in ups]
+    toas = [lora_toa_ms(int(u["sf"]), int(u["bw_hz"]), int(u["phy_len"])) for u in ups]
+    fcs = [int(u["fcnt"]) for u in ups]
+    rssi = [float(d["rssi"]) for d in dense_rows]
+
+    # Inter-arrival uses _time, which is rxInfo.nsTime ONLY when ts_src == 0 (2.3).
+    iat_ok = len(ups) > 1 and all(int(u.get("ts_src", -1)) == 0 for u in ups)
+    gaps = ([(b["_time"] - a["_time"]).total_seconds() for a, b in zip(ups, ups[1:])]
+            if iat_ok else [])
+    if gaps:
+        m = sum(gaps) / len(gaps)
+        sd = math.sqrt(sum((g - m) ** 2 for g in gaps) / len(gaps))
+    else:
+        m = sd = None
+    rv = None
+    if len(rssi) > 1:
+        rm = sum(rssi) / len(rssi)
+        rv = sum((x - rm) ** 2 for x in rssi) / len(rssi)
+
+    return {
+        "meta_sf_mode": _mode(sfs),
+        "meta_bw_khz_mode": _mode(bws) // 1000,
+        "meta_toa_ms_mean": round(sum(toas) / len(toas), 3),
+        "meta_channels_used": len(set(chans)),
+        "meta_channel_max_share": round(max(chans.count(c) for c in set(chans)) / float(len(chans)), 4),
+        "meta_iat_mean_s": round(m, 4) if m is not None else None,
+        "meta_iat_sd_s": round(sd, 4) if sd is not None else None,
+        "meta_rssi_var": round(rv, 4) if rv is not None else None,
+        "meta_fcnt_gap_max": max([b - a for a, b in zip(fcs, fcs[1:])] or [1]),
+        "meta_payload_len_mode": _mode([int(u["phy_len"]) - 13 - int(u["fopts_len"]) for u in ups]),
+    }
+
+
+def selftest_metadata():
+    fails = []
+
+    def chk(name, got, exp):
+        ok = got == exp
+        print("  %-58s %-14r %s" % (name, got, "ok" if ok else "EXPECTED %r" % (exp,)))
+        if not ok:
+            fails.append(name)
+
+    chk("ToA SF7/125k, 21 B (fleet uplink)", round(lora_toa_ms(7, 125000, 21), 1), 56.6)
+    chk("ToA SF10/125k, 21 B (attack node at DR0)", round(lora_toa_ms(10, 125000, 21), 1), 370.7)
+    t0 = dt.datetime(2026, 9, 24, 21, 0, tzinfo=dt.timezone.utc)
+    ups = [{"_time": t0 + dt.timedelta(seconds=30 * i), "sf": 7, "bw_hz": 125000,
+            "channel": i % 8, "freq_hz": 903900000 + 200000 * (i % 8), "phy_len": 21,
+            "fopts_len": 0, "fcnt": i + 1, "ts_src": 0} for i in range(30)]
+    dense = [{"frame_counter": i + 1, "spreading_factor": 7, "rssi": -80.0} for i in range(30)]
+    m = uplink_metadata_features(ups, dense)
+    chk("payload length = phy_len - 13 - fopts_len", m["meta_payload_len_mode"], 8)
+    chk("eight channels, max share 4/30", (m["meta_channels_used"], m["meta_channel_max_share"]), (8, 0.1333))
+    chk("cadence 30 s, zero spread", (m["meta_iat_mean_s"], m["meta_iat_sd_s"]), (30.0, 0.0))
+    chk("constant RSSI, zero variance", m["meta_rssi_var"], 0.0)
+    ups2 = [dict(u, ts_src=1) if i == 3 else u for i, u in enumerate(ups)]
+    chk("one frame not on nsTime -> no inter-arrival", uplink_metadata_features(ups2, dense)["meta_iat_sd_s"], None)
+    for name, bad_up, bad_dense in (
+            ("sf writers disagree -> raises", ups, [dict(dense[0], spreading_factor=10)] + dense[1:]),
+            ("freq off the channel plan -> raises", [dict(ups[0], freq_hz=904000000)] + ups[1:], dense),
+            ("pre-DEC-040 row without sf -> raises", [dict(ups[0], sf=None)] + ups[1:], dense)):
+        try:
+            uplink_metadata_features(bad_up, bad_dense)
+            chk(name, "no raise", "raise")
+        except MetadataError:
+            chk(name, "raise", "raise")
+    print("\nMETADATA SELFTEST %s" % ("FAIL: " + ", ".join(fails) if fails else "PASS"))
+    return 1 if fails else 0
+
+
 # ---------------------------------------------------------------- selftest
 def selftest():
     fails = []
@@ -263,7 +385,10 @@ def selftest():
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--selftest", action="store_true")
+    ap.add_argument("--selftest-metadata", action="store_true")
     a = ap.parse_args()
+    if a.selftest_metadata:
+        sys.exit(selftest_metadata())
     if a.selftest:
         sys.exit(selftest())
     ap.print_help()

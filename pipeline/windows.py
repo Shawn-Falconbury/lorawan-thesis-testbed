@@ -57,7 +57,8 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import influx
-from features import stratum, defy_flag, apply_e006, session_features, downlink_shape_features
+from features import (stratum, defy_flag, apply_e006, session_features,
+                      downlink_shape_features, uplink_metadata_features)
 from exclusions import EXCLUSIONS
 from groundtruth import load, summarise, attach_defy
 from join import normalise_device_key
@@ -190,7 +191,7 @@ def session_bounds(uplinks):
 
 
 # ---------------------------------------------------------------- features
-def window_features(w, downlinks, control, dense_by_key, session_bounds):
+def window_features(w, downlinks, control, dense_by_key, session_bounds, with_metadata=True):
     """One feature row for one device-time-window.
 
     THE WINDOW IS CLIPPED TO ITS SESSION. Selecting downlinks by device and time alone
@@ -236,8 +237,8 @@ def window_features(w, downlinks, control, dense_by_key, session_bounds):
     txps = [int(r.get("commanded_txpower", 0)) for r in reqs]
     drs = [int(r.get("commanded_dr", 0)) for r in reqs]
 
-    sfs = [dr_from_sf(d["spreading_factor"])
-           for d in dense_by_key.get(dev, []) if t0 <= d["_time"] < t1]
+    dense_w = [d for d in dense_by_key.get(dev, []) if t0 <= d["_time"] < t1]
+    sfs = [dr_from_sf(d["spreading_factor"]) for d in dense_w]
     sfs = [s for s in sfs if s is not None]
     actual_dr = max(set(sfs), key=sfs.count) if sfs else None
 
@@ -278,6 +279,11 @@ def window_features(w, downlinks, control, dense_by_key, session_bounds):
     }
     row.update(sess)
     row.update(shape)
+    # Feature Spec 2.2 (DEC-058). with_metadata=False exists for ONE purpose: re-running
+    # the G2 sweep on Run 003, which predates DEC-040 and has no radio fields. It is
+    # named, not defaulted, so a Phase 3 build cannot drop the family by accident.
+    if with_metadata:
+        row.update(uplink_metadata_features(ups, dense_w))
     row["stratum"] = stratum(defy, bool(row["session_start_in_window"]),
                              bool(row.get("dl_present")))
     return row
@@ -296,8 +302,25 @@ def window_features(w, downlinks, control, dense_by_key, session_bounds):
 #   3. A feature MEASURED NOT TO SEPARATE being shipped anyway. diag_txpower_delta
 #      collides at 0 on both arms (DEC-037) and actively degrades an RBF boundary.
 
-MODEL_FEATURES = [
+# FEATURE FAMILIES (Analysis Plan model matrix; DEC-056 evaluates each alone and jointly).
+# Feature Specification 2.2 -- uplink metadata. uplinks_in_window moved here from the
+# control list: it is a count of uplinks, not a control-plane observation.
+FAMILY_METADATA = [
     "uplinks_in_window",
+    "meta_sf_mode",
+    "meta_bw_khz_mode",
+    "meta_toa_ms_mean",
+    "meta_channels_used",
+    "meta_channel_max_share",
+    "meta_iat_mean_s",
+    "meta_iat_sd_s",
+    "meta_rssi_var",
+    "meta_fcnt_gap_max",
+    "meta_payload_len_mode",
+]
+
+# Feature Specification 2.1 + 2.1a + 2.1b -- control plane, uplink and downlink side.
+FAMILY_CONTROL = [
     "adr_exchange_present",
     "linkadr_exchange_count",
     "adr_ack_req_in_window",
@@ -318,6 +341,13 @@ MODEL_FEATURES = [
     "dl_bare_at_adrackreq",
 ]
 
+FAMILIES = {
+    "metadata": FAMILY_METADATA,
+    "control": FAMILY_CONTROL,
+    "joint": FAMILY_METADATA + FAMILY_CONTROL,
+}
+MODEL_FEATURES = FAMILIES["joint"]
+
 NEVER_MODEL = dict([
     ("defy", "ground truth (DEC-010)"),
     ("mechanism", "ground truth"),
@@ -337,10 +367,24 @@ NEVER_MODEL = dict([
 # undefined on the attack arm (no LinkADRReq, so no commanded_dr) and separates only as
 # None-versus-0, which is separation on MISSINGNESS. Removing dr_gap while leaving
 # actual_dr in place would leave the confound entirely intact.
-DR_ABLATION = ("actual_dr", "dr_gap", "commanded_dr")
+DR_ABLATION = ("actual_dr", "dr_gap", "commanded_dr",
+               # DEC-058: the metadata family's direct DR features. SF IS the data rate
+               # (US915 DR0..3 = SF10..7 at 125 kHz), and time-on-air is a function of it.
+               # Measured Run 005: meta_sf_mode is 7 on all 180 honest windows and 10 on
+               # all 180 attack windows -- the same total confound as actual_dr.
+               "meta_sf_mode", "meta_bw_khz_mode", "meta_toa_ms_mean")
+
+# DEC-058: features that carry the data rate or ADR TX-power state INDIRECTLY and
+# cannot be ablated without removing the family's substance. Tagged, reported, and
+# evaluated both ways -- never silently treated as DR-free. Measured Run 005,
+# session-start window: meta_iat_sd_s honest 0.055-0.058 s vs attack 0.003-0.006 s
+# (one gap shortened by the SF10->SF7 airtime step); meta_rssi_var honest median 1.68
+# vs attack 0.20 (ADR TX-power steps); uplinks_in_window shifts with the same step.
+DR_COUPLED_INDIRECT = ("meta_iat_mean_s", "meta_iat_sd_s", "meta_rssi_var",
+                       "uplinks_in_window")
 
 
-def model_matrix(rows, ablate_dr=False):
+def model_matrix(rows, ablate_dr=False, family="joint", ablate_indirect=False):
     """Restrict feature rows to the allowlist. Raises if a barred key is present.
 
     Ablation removes the FEATURE, not the CONFOUND. Downlink shape and DR state are
@@ -349,7 +393,11 @@ def model_matrix(rows, ablate_dr=False):
     would survive where DR features fail. That claim rests on the structural argument
     and is not measurable here (DEC-016, OPEN-J).
     """
-    keep = [f for f in MODEL_FEATURES if not (ablate_dr and f in DR_ABLATION)]
+    if family not in FAMILIES:
+        raise ValueError("family must be one of %s" % sorted(FAMILIES))
+    keep = [f for f in FAMILIES[family]
+            if not (ablate_dr and f in DR_ABLATION)
+            and not (ablate_indirect and f in DR_COUPLED_INDIRECT)]
     out = []
     for r in rows:
         leaked = sorted(set(r) & set(NEVER_MODEL) & set(keep))
@@ -358,12 +406,13 @@ def model_matrix(rows, ablate_dr=False):
                 "Barred key(s) in the model feature set: %s" % ", ".join(
                     "%s (%s)" % (k, NEVER_MODEL[k]) for k in leaked))
         out.append(dict((f, r.get(f)) for f in keep))
-    return out, {"n_features": len(keep), "ablated": sorted(set(MODEL_FEATURES) - set(keep))}
+    return out, {"family": family, "n_features": len(keep),
+                 "ablated": sorted(set(FAMILIES[family]) - set(keep))}
 
 
 # ---------------------------------------------------------------- build
 def build(qa, start, stop, window_secs, dev_eui, gt_path, gt_host,
-          admit_exclusions=(), anchor="session", drop_partial=True):
+          admit_exclusions=(), anchor="session", drop_partial=True, with_metadata=True):
     ups = influx.fetch_uplinks(qa, start, stop, dev_eui)
     dls = influx.fetch_downlinks(qa, start, stop, dev_eui)
     ctl = influx.fetch_adr_control(qa, start, stop, dev_eui)
@@ -387,7 +436,7 @@ def build(qa, start, stop, window_secs, dev_eui, gt_path, gt_host,
         dense_by_key.setdefault(d[CANON], []).append(d)
 
     bounds = session_bounds(ups)
-    rows = [window_features(w, dls, ctl, dense_by_key, bounds) for w in wins]
+    rows = [window_features(w, dls, ctl, dense_by_key, bounds, with_metadata) for w in wins]
     return rows, {"join": jrep, "linkadr": rec, "groundtruth": grep,
                   "binning": brep, "exclusions_admitted": admitted}
 
@@ -398,7 +447,7 @@ def sweep(gt_path, gt_host, lengths=(300, 900, 3600)):
     print("G2 window-length sweep -- Run 003, STM32-Node2, session-anchored\n")
     for secs in lengths:
         rows, rep = build(qa, start, stop, secs, node2, gt_path, gt_host,
-                          admit_exclusions=("E-011",))
+                          admit_exclusions=("E-011",), with_metadata=False)   # pre-DEC-040
         strata = {}
         for r in rows:
             strata[r["stratum"]] = strata.get(r["stratum"], 0) + 1
