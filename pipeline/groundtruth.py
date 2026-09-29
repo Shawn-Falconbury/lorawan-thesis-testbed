@@ -135,20 +135,33 @@ def attach_defy(uplinks, summary, eui_key="dev_eui", strict=True):
             % (len(ordered), len(eps)))
 
     report = {"sessions": len(ordered), "matched": 0, "tainted_episodes": [],
-              "pairs": [], "violations": 0}
+              "pairs": [], "violations": 0, "lost_frames": []}
 
     for sid, ep in zip(ordered, eps):
         rows = sorted(sessions[sid], key=lambda r: int(r["fcnt"]))
         fcnts = [int(r["fcnt"]) for r in rows]
-        if fcnts != list(range(1, len(fcnts) + 1)):
+        # DEC-056. The join is an EXACT integer match on (episode, f_cnt_up), so it needs
+        # uniqueness and range, not contiguity. Contiguity was asserted when no Phase 2
+        # frame had ever been lost; Run 005 lost 5 of 10,800 on air or to the nightly
+        # restic InfluxDB stop (DEC-047), and "lost frames are not contaminated frames"
+        # (DEC-048). A lost frame is NAMED in the report, never silently absorbed.
+        if len(set(fcnts)) != len(fcnts):
             raise GroundTruthError(
-                "Session %s f_cnt_up is not contiguous from 1 (got %s..%s, %d rows). The "
-                "uplink-index join assumes it is." % (sid, fcnts[0], fcnts[-1], len(fcnts)))
-        if len(rows) != ep["uplinks"] and strict:
+                "Session %s carries a duplicate f_cnt_up -- two frames claim one uplink "
+                "index, so the exact join is ambiguous." % sid)
+        if fcnts[0] < 1 or fcnts[-1] > ep["uplinks"]:
             raise GroundTruthError(
-                "Session %s has %d uplinks, episode %s recorded %d. adr_uplink and the "
-                "driver disagree about how many frames existed -- that is a real fault, "
-                "not a rounding difference." % (sid, len(rows), ep["episode"], ep["uplinks"]))
+                "Session %s f_cnt_up %s..%s lies outside episode %s's 1..%d. adr_uplink and "
+                "the driver disagree about which frames existed -- a real fault."
+                % (sid, fcnts[0], fcnts[-1], ep["episode"], ep["uplinks"]))
+        lost = sorted(set(range(1, ep["uplinks"] + 1)) - set(fcnts))
+        if 1 in lost and strict:
+            raise GroundTruthError(
+                "Session %s lost f_cnt_up 1, the frame that anchors the session start. "
+                "Every window's session features would shift; this is not a loss the "
+                "build can carry." % sid)
+        for f in lost:
+            report["lost_frames"].append((ep["episode"], f))
         if ep["tainted"]:
             report["tainted_episodes"].append(ep["episode"])
         for r in rows:

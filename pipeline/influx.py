@@ -144,6 +144,8 @@ def _iso(t):
 
 def _raw(qa, measurement, start, stop, key, dev_eui=None):
     """Return raw unpivoted field records. Never counted -- always regrouped."""
+    if hasattr(qa, "frozen_raw"):             # DEC-056: frozen export, same record shape
+        return qa.frozen_raw(measurement, start, stop, key, dev_eui)
     pred = 'r._measurement=="%s"' % measurement
     if dev_eui:
         pred += ' and r.%s=="%s"' % (key, dev_eui)
