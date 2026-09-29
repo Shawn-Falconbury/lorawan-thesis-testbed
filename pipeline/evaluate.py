@@ -48,7 +48,7 @@ import windows        # noqa: E402
 # PRE-REGISTRATION -- ratify before --run. Changing anything here after a run
 # is a new, recorded decision, never a quiet edit.
 # =============================================================================
-PREREG_RATIFIED = None          # set to the DEC- id that ratified PREREG
+PREREG_RATIFIED = "DEC-063"     # ratified by Shawn 2026-09-29, as proposed in e73d694
 
 SEED = 20260929                 # same seed as the fold table
 
