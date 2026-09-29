@@ -64,6 +64,10 @@ adr_downlink or network_stats (all four schemas checked 2026-08-30). DEC-017 per
 either signal: "a DevAddr change OR an f_cnt_up reset". Only the reset is available,
 so assign_sessions() derives session_id from fcnt-reset runs.
 
+A decrease is NOT always a reset. f_cnt is 16-bit here and wraps 65535 -> 0 roughly
+every 23 days at a 30 s cadence; a wrap continues the session (DEC-056). Any decrease
+that is neither a wrap nor a restart near zero stops the build.
+
 The subtle part is the FIRST session. A pure "fcnt decreased" test finds only the
 INTERIOR boundaries -- Run 003 has four episodes and only three decreases. Missing a
 session start silently reclassifies an attack-active window as attack-quiescent, which
@@ -263,13 +267,52 @@ def reconcile_linkadr(downlinks, adr_control_rows, strict=True):
     return report
 
 
-def assign_sessions(rows, key=CANON_KEY, fcnt_key="fcnt", ts_key="_time"):
+# 16-bit f_cnt wrap (DEC-056). Measured on the admitted fleet: three wraps, every one
+# exactly 65535 -> 0 on consecutive uplinks (STM32-Node1 2026-09-08T09:40Z, HELTEC-V3-Node1
+# 2026-09-24T03:31Z, HELTEC-V3-Node2 2026-09-24T06:30Z), and every genuine rejoin across
+# 126 joins restarts at f_cnt 0 or 1. WRAP_SLACK tolerates frames lost across the wrap.
+FCNT_MOD = 65536
+WRAP_SLACK = 64
+RESET_MAX = 16
+
+
+class UnexplainedDecrease(ValueError):
+    """An f_cnt decrease that is neither a 16-bit wrap nor a restart near zero."""
+
+
+def classify_decrease(prev, v):
+    """'wrap', 'reset', or raise. Only called when v < prev.
+
+    Wrap wins over reset where both could apply (prev within WRAP_SLACK of the top AND v
+    near zero): a rejoin landing in that 64-frame band would be read as a wrap. There is
+    no DevAddr in InfluxDB to break the tie. Bounded, and stated rather than hidden.
+    """
+    if prev >= FCNT_MOD - WRAP_SLACK and (v - prev) % FCNT_MOD <= WRAP_SLACK:
+        return "wrap"
+    if v <= RESET_MAX:
+        return "reset"
+    raise UnexplainedDecrease(
+        "f_cnt %d -> %d is neither a 16-bit wrap nor a session restart. A build must "
+        "not guess: interleaved streams (the zero-EUI duplicate log, DEC-031, filtered "
+        "in join.normalise_device_key) or a collector fault both look like this."
+        % (prev, v))
+
+
+def assign_sessions(rows, key=CANON_KEY, fcnt_key="fcnt", ts_key="_time", report=None):
     """Derive session_id from f_cnt_up resets. Adds session_id in place; returns rows.
 
     A device's FIRST observed frame opens a session by rule. Without that, a run of
     four episodes shows only three decreases and the opening attack-active window is
     silently demoted to attack-quiescent.
+
+    A decrease opens a session ONLY if it is a restart near zero. A 16-bit wrap
+    (65535 -> 0) continues the session and is marked fcnt_wrap_frame=1; before
+    DEC-056 it opened one, and windows.py labelled an ordinary benign window
+    benign-converging with no join and no ADR burst. Any other decrease RAISES.
+
+    `report`, if a dict, receives {"wraps": [(dev, time, prev, v)], "resets": n}.
     """
+    wraps, resets = [], 0
     by_dev = {}
     for r in rows:
         by_dev.setdefault(r[key], []).append(r)
@@ -279,12 +322,88 @@ def assign_sessions(rows, key=CANON_KEY, fcnt_key="fcnt", ts_key="_time"):
         prev = None
         for r in rs:
             v = int(r[fcnt_key])
-            if prev is None or v < prev:
+            start, wrap = prev is None, False
+            if prev is not None and v < prev:
+                try:
+                    kind = classify_decrease(prev, v)
+                except UnexplainedDecrease as e:
+                    raise UnexplainedDecrease("%s at %s: %s" % (dev, r[ts_key], e))
+                if kind == "wrap":
+                    wrap = True
+                    wraps.append((dev, r[ts_key], prev, v))
+                else:
+                    start = True
+                    resets += 1
+            if start:
                 sid += 1                      # first frame opens session 1
             r["session_id"] = "%s-s%d" % (dev, sid)
-            r["session_start_frame"] = 1 if (prev is None or v < prev) else 0
+            r["session_start_frame"] = 1 if start else 0
+            r["fcnt_wrap_frame"] = 1 if wrap else 0
             prev = v
+    if isinstance(report, dict):
+        report["wraps"] = wraps
+        report["resets"] = resets
     return rows
+
+
+def selftest_sessions():
+    """Offline. Sequences are the measured shapes, device keys are placeholders."""
+    t = [dt.datetime(2026, 9, 24, 3, 0, tzinfo=dt.timezone.utc) + dt.timedelta(seconds=30 * i)
+         for i in range(400)]
+    fails = []
+
+    def chk(name, got, exp):
+        ok = got == exp
+        print("  %-58s %-14r %s" % (name, got, "ok" if ok else "EXPECTED %r" % (exp,)))
+        if not ok:
+            fails.append(name)
+
+    def run(seq, dev="dev-a"):
+        rows = [{CANON_KEY: dev, "_time": t[i], "fcnt": v} for i, v in enumerate(seq)]
+        rep = {}
+        assign_sessions(rows, report=rep)
+        return rows, rep
+
+    # the three observed wraps, exactly as measured
+    rows, rep = run([65533, 65534, 65535, 0, 1, 2])
+    chk("observed wrap 65535->0: one session", len({r["session_id"] for r in rows}), 1)
+    chk("observed wrap: marked on the 0 frame", [r["fcnt_wrap_frame"] for r in rows], [0, 0, 0, 1, 0, 0])
+    chk("observed wrap: reported", len(rep["wraps"]), 1)
+    # frames lost across the wrap
+    rows, rep = run([65530, 65531, 3, 4])
+    chk("wrap with frames lost: still one session", len({r["session_id"] for r in rows}), 1)
+    # attack-node rejoins: 90 uplinks, restart at 1 (119 of 119 measured in Run 005)
+    rows, rep = run(list(range(1, 91)) + list(range(1, 91)) + [1, 2])
+    chk("Run 005 shape: three sessions", len({r["session_id"] for r in rows}), 3)
+    chk("Run 005 shape: two resets, zero wraps", (rep["resets"], len(rep["wraps"])), (2, 0))
+    # benign rejoin restarting at 0 (LILYGO / Heltec shape)
+    rows, _ = run([45210, 45211, 0, 1])
+    chk("benign rejoin at 0: two sessions", len({r["session_id"] for r in rows}), 2)
+    # the first frame still opens a session
+    rows, _ = run([500, 501])
+    chk("first frame opens session 1", rows[0]["session_start_frame"], 1)
+    # unexplained decrease must raise, not guess
+    try:
+        run([49281, 43])
+        chk("49281->43 raises (zero-EUI interleave shape)", "no raise", "raise")
+    except UnexplainedDecrease:
+        chk("49281->43 raises (zero-EUI interleave shape)", "raise", "raise")
+    try:
+        run([6378, 6091])
+        chk("6378->6091 raises", "no raise", "raise")
+    except UnexplainedDecrease:
+        chk("6378->6091 raises", "raise", "raise")
+    # a decrease from well below the top into near-zero is a reset, not a wrap
+    rows, rep = run([30000, 1])
+    chk("30000->1 is a reset", (rep["resets"], len(rep["wraps"])), (1, 0))
+    # devices are independent
+    ra, _ = run([65535, 0], dev="dev-a")
+    rb, _ = run([90, 1], dev="dev-b")
+    chk("per-device: wrap on a, reset on b",
+        (len({r["session_id"] for r in ra}), len({r["session_id"] for r in rb})), (1, 2))
+    print()
+    print("SESSION SELFTEST %s" % ("FAIL: " + ", ".join(fails) if fails else "PASS"))
+    return 1 if fails else 0
 
 
 def session_boundaries(rows, key=CANON_KEY, ts_key="_time"):
@@ -359,6 +478,8 @@ def verify():
 
 
 if __name__ == "__main__":
+    if "--selftest-sessions" in sys.argv:
+        sys.exit(selftest_sessions())
     if "--verify" in sys.argv:
         sys.exit(verify())
     print(__doc__)
