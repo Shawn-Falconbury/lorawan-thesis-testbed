@@ -340,6 +340,12 @@ def assign_sessions(rows, key=CANON_KEY, fcnt_key="fcnt", ts_key="_time", report
                 sid += 1                      # first frame opens session 1
             r["session_id"] = "%s-s%d" % (dev, sid)
             r["session_start_frame"] = 1 if start else 0
+            # DEC-060. A session opened BY RULE at the first observed frame is a real
+            # start only if that frame restarts near zero. Otherwise the session was
+            # already running when observation began -- left-censored, not a join.
+            # Run 005 attack node: first frame f_cnt 1 (genuine). Run 004 fleet: first
+            # frames ~45,000 (censored). Every decrease-opened session is genuine.
+            r["session_start_genuine"] = 1 if (start and (prev is not None or v <= RESET_MAX)) else 0
             r["fcnt_wrap_frame"] = 1 if wrap else 0
             prev = v
     if isinstance(report, dict):
@@ -384,6 +390,11 @@ def selftest_sessions():
     # the first frame still opens a session
     rows, _ = run([500, 501])
     chk("first frame opens session 1", rows[0]["session_start_frame"], 1)
+    chk("...but f_cnt 500 at first sight is LEFT-CENSORED, not a join", rows[0]["session_start_genuine"], 0)
+    rows, _ = run([1, 2, 3])
+    chk("first frame at f_cnt 1 is a genuine start", rows[0]["session_start_genuine"], 1)
+    rows, _ = run([45210, 45211, 0, 1])
+    chk("decrease-opened session is genuine", [r["session_start_genuine"] for r in rows], [0, 0, 1, 0])
     # unexplained decrease must raise, not guess
     try:
         run([49281, 43])

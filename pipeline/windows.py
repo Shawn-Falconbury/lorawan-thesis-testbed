@@ -50,6 +50,7 @@ derived from network_stats.spreading_factor: US915 uplink DR0..DR3 are SF10..SF7
 arrives over USB and must never reach a model.
 """
 import argparse
+import bisect
 import datetime as dt
 import os
 import sys
@@ -57,9 +58,9 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import influx
-from features import (stratum, defy_flag, apply_e006, session_features,
+from features import (stratum, defy_flag, apply_e006, session_features, ATTACK_CAPABLE,
                       downlink_shape_features, uplink_metadata_features)
-from exclusions import EXCLUSIONS
+from exclusions import EXCLUSIONS, ALL_DEVICES, KIND_DEVICE
 from groundtruth import load, summarise, attach_defy
 from join import normalise_device_key
 
@@ -119,6 +120,7 @@ def bin_windows(rows, window_secs, anchor="session", drop_partial=True):
         for r in rs:
             i = int((r["_time"] - base).total_seconds() // window_secs)
             buckets.setdefault(i, []).append(r)
+            r["_wkey"] = (k[1], i)          # DEC-060: for Class A attribution
         last = max(buckets)
         for i in sorted(buckets):
             ws = base + dt.timedelta(seconds=i * window_secs)
@@ -170,6 +172,36 @@ def selftest_partial():
     return 1 if fails else 0
 
 
+def attribute_class_a(ups, answer_rows):
+    """Assign each downlink-side row to the window of the uplink it ANSWERS (DEC-060).
+
+    LoRaWAN Class A: every downlink follows, and answers, the device's immediately
+    preceding uplink (RX1 ~1 s, RX2 ~2 s). Selecting downlinks by timestamp split a
+    keepalive across a window boundary whenever the ADRACKReq frame was the last in its
+    window: measured on Run 004, 3 of 307 RAK4631-Node2 keepalives had their answer
+    0.34-0.51 s past the boundary, and both halves were labelled benign-silent.
+
+    Rows get `_wkey` = the answering uplink's (session_id, w_index); a row with no
+    preceding uplink on its device gets None and is counted, never guessed.
+    """
+    idx = {}
+    for u in ups:
+        idx.setdefault(u[CANON], []).append((u["_time"], u["_wkey"]))
+    for v in idx.values():
+        v.sort(key=lambda x: x[0])
+    times = dict((k, [x[0] for x in v]) for k, v in idx.items())
+    orphans = 0
+    for r in answer_rows:
+        dev = r.get(CANON)
+        j = bisect.bisect_right(times.get(dev, []), r["_time"]) - 1
+        if j < 0:
+            r["_wkey"] = None
+            orphans += 1
+        else:
+            r["_wkey"] = idx[dev][j][1]
+    return {"attributed": len(answer_rows) - orphans, "orphans": orphans}
+
+
 def session_bounds(uplinks):
     """{session_id: (first_uplink_time, next_session_start_exclusive)}.
 
@@ -212,8 +244,15 @@ def window_features(w, downlinks, control, dense_by_key, session_bounds, with_me
     t0 = max(t0, s_lo)
     t1 = min(t1, s_hi)
 
-    dls = [d for d in downlinks if d[CANON] == dev and t0 <= d["_time"] < t1]
-    ctl = [c for c in control if c[CANON] == dev and t0 <= c["_time"] < t1]
+    wk = (w["session_id"], w["w_index"])
+    if downlinks and "_wkey" in downlinks[0]:          # DEC-060 Class A attribution
+        dls = [d for d in downlinks if d[CANON] == dev and d["_wkey"] == wk]
+    else:
+        dls = [d for d in downlinks if d[CANON] == dev and t0 <= d["_time"] < t1]
+    if control and "_wkey" in control[0]:
+        ctl = [c for c in control if c[CANON] == dev and c["_wkey"] == wk]
+    else:
+        ctl = [c for c in control if c[CANON] == dev and t0 <= c["_time"] < t1]
     reqs = sorted([c for c in ctl if c.get("cmd") == "LinkADRReq"], key=lambda c: c["_time"])
     ans = sorted([c for c in ctl if c.get("cmd") == "LinkADRAns"], key=lambda c: c["_time"])
 
@@ -224,7 +263,10 @@ def window_features(w, downlinks, control, dense_by_key, session_bounds, with_me
     # session_features detects a change in the keyed column; session_id is constant
     # within a session-anchored window, so the flag is the window index instead: the
     # first window of a session is the one that contains its start.
-    sess["session_start_in_window"] = 1 if w["w_index"] == 0 else 0
+    # DEC-060: and only if the session start is GENUINE. A fleet session already running
+    # when observation began has a first window but no start in it; labelling it
+    # benign-converging would put a false session start into the training set.
+    sess["session_start_in_window"] = 1 if any(u.get("session_start_genuine") for u in ups) else 0
     sess_start = sess["session_start_in_window"]
 
     elicited = any(int(u.get("adr_ack_req", 0)) == 1 for u in ups)
@@ -431,6 +473,7 @@ def build(qa, start, stop, window_secs, dev_eui, gt_path, gt_host,
     grep = attach_defy(ups, gt)
 
     wins, brep = bin_windows(ups, window_secs, anchor, drop_partial)
+    arep = attribute_class_a(ups, dls + ctl)
     dense_by_key = {}
     for d in dense:
         dense_by_key.setdefault(d[CANON], []).append(d)
@@ -438,7 +481,81 @@ def build(qa, start, stop, window_secs, dev_eui, gt_path, gt_host,
     bounds = session_bounds(ups)
     rows = [window_features(w, dls, ctl, dense_by_key, bounds, with_metadata) for w in wins]
     return rows, {"join": jrep, "linkadr": rec, "groundtruth": grep,
-                  "binning": brep, "exclusions_admitted": admitted}
+                  "binning": brep, "exclusions_admitted": admitted, "class_a": arep}
+
+
+# ---------------------------------------------------------------- baseline (label-free)
+def _intersects(e, dev, a, b):
+    """Does exclusion e cover device dev anywhere in [a, b)?"""
+    if e.scope is not ALL_DEVICES and dev not in e.scope:
+        return False
+    return (e.start is None or e.start < b) and (e.end is None or e.end >= a)
+
+
+def build_baseline(qa, start, stop, devices, window_secs=900, drop_partial=True,
+                   with_metadata=True):
+    """Window the BENIGN FLEET without ground truth (DEC-060). Returns (rows, report).
+
+    build() always attaches a ground-truth file, because the attack node's label is
+    MEASURED (DEC-010). A fleet node's label is not measured; it is 0 by construction
+    (defy_flag, DEC-020). So this path takes no ground truth -- and for that reason it
+    REFUSES the attack node outright rather than defaulting it to benign.
+
+    Exclusions are APPLIED here, at window level: a window whose span intersects any
+    exclusion covering its device is dropped whole and counted by entry. Dropping only
+    the covered rows would leave a short window whose uplink count and metadata carry
+    the exclusion as a feature. A device under a KIND_DEVICE exclusion is refused.
+    """
+    rows_out = []
+    report = {"devices": {}}
+    for dev in devices:
+        if dev in ATTACK_CAPABLE:
+            raise ValueError("%s is attack-capable; its label is measured, not assumed. "
+                             "Use build() with its ground truth." % dev)
+        retired = [e.eid for e in EXCLUSIONS if e.kind == KIND_DEVICE and dev in e.scope]
+        if retired:
+            raise ValueError("%s is out of the dataset (%s)" % (dev, ", ".join(retired)))
+
+        ups = influx.fetch_uplinks(qa, start, stop, dev)
+        dls = influx.fetch_downlinks(qa, start, stop, dev)
+        ctl = influx.fetch_adr_control(qa, start, stop, dev)
+        dense = influx.fetch_dense(qa, start, stop, dev)
+        if not ups:
+            raise ValueError("%s: no uplinks in %s..%s -- absence is not a quiet node"
+                             % (dev, start, stop))
+        dense, _sparse, jrep = normalise_device_key(dense, ups + ctl + dls)
+        rec = influx.reconcile_linkadr(dls, ctl, strict=True)
+
+        srep = {}
+        influx.assign_sessions(ups, report=srep)
+        wins, brep = bin_windows(ups, window_secs, "session", drop_partial)
+        arep = attribute_class_a(ups, dls + ctl)
+
+        kept, dropped = [], {}
+        for w in wins:
+            hits = [e.eid for e in EXCLUSIONS if _intersects(e, dev, w["w_start"], w["w_end"])]
+            if hits:
+                for h in hits:
+                    dropped[h] = dropped.get(h, 0) + 1
+                continue
+            kept.append(w)
+
+        dense_by_key = {}
+        for d in dense:
+            dense_by_key.setdefault(d[CANON], []).append(d)
+        bounds = session_bounds(ups)
+        rows = [window_features(w, dls, ctl, dense_by_key, bounds, with_metadata) for w in kept]
+        if any(r["defy"] != 0 for r in rows):
+            raise AssertionError("%s: a baseline window carries defy != 0" % dev)
+        rows_out.extend(rows)
+        report["devices"][dev] = {
+            "uplinks": len(ups), "windows": len(rows), "binning": brep,
+            "exclusion_windows_dropped": dropped, "sessions": len(bounds),
+            "genuine_session_starts": sum(1 for u in ups if u.get("session_start_genuine")),
+            "wraps": len(srep.get("wraps", [])), "linkadr": rec.get(dev), "join": jrep,
+            "class_a": arep,
+        }
+    return rows_out, report
 
 
 def sweep(gt_path, gt_host, lengths=(300, 900, 3600)):

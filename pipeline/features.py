@@ -341,26 +341,30 @@ def selftest():
     chk("benign + nothing", stratum(0, False, False), "benign-silent")
 
     print("join guard")
-    dense = [{"device_eui": STM32_NODE1, "_time": 1}, {"device_eui": ZERO_EUI, "_time": 2}]
-    sparse = [{"dev_eui": STM32_NODE1, "_measurement": "adr_uplink"},
-              {"dev_eui": ZERO_EUI, "_measurement": "adr_uplink"}]
+    # Frame identity, not just count, since DEC-060: fixtures carry f_cnt and a time.
+    T0 = _at(2026, 8, 30, 3, 0, 0, UTC)
+    dense = [{"device_eui": STM32_NODE1, "_time": T0, "frame_counter": 7},
+             {"device_eui": ZERO_EUI, "_time": T0, "frame_counter": 7}]
+    sparse = [{"dev_eui": STM32_NODE1, "_measurement": "adr_uplink", "fcnt": 7, "_time": T0},
+              {"dev_eui": ZERO_EUI, "_measurement": "adr_uplink", "fcnt": 7, "_time": T0}]
     d, s, rep = normalise_device_key(dense, sparse)
     chk("renamed device_eui -> dev_eui", rep["renamed"], 2)
     chk("zero-EUI dropped from dense", rep["zero_eui_dropped_dense"], 1)
     chk("zero-EUI dropped from sparse", rep["zero_eui_dropped_sparse"], 1)
-    chk("counts agree after filtering", rep["count_agreement"]["disagreements"], {})
+    chk("frames agree after filtering", (rep["count_agreement"]["unexplained"],
+                                         rep["count_agreement"]["stale"]), ([], []))
     try:
         normalise_device_key([], sparse)
         chk("empty dense raises (DEC-029)", False, True)
     except JoinGuardError:
         chk("empty dense raises (DEC-029)", True, True)
     try:
-        normalise_device_key([{"device_eui": STM32_NODE1}],
-                             [{"dev_eui": STM32_NODE1, "_measurement": "adr_uplink"},
-                              {"dev_eui": STM32_NODE1, "_measurement": "adr_uplink"}])
-        chk("count disagreement raises", False, True)
+        normalise_device_key([{"device_eui": STM32_NODE1, "_time": T0, "frame_counter": 7}],
+                             [{"dev_eui": STM32_NODE1, "_measurement": "adr_uplink", "fcnt": 7, "_time": T0},
+                              {"dev_eui": STM32_NODE1, "_measurement": "adr_uplink", "fcnt": 8, "_time": T0}])
+        chk("unregistered frame divergence raises", False, True)
     except JoinGuardError:
-        chk("count disagreement raises", True, True)
+        chk("unregistered frame divergence raises", True, True)
 
     print("downlink shape guards (DEC-028 confounder)")
     mech_b = [{"ack": 0, "fopts_len": 0, "mac_count": 0, "linkadr_count": 0}]

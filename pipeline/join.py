@@ -23,7 +23,9 @@ cosmetic gain. One rename at join time is reversible and touches no history.
 """
 from collections import Counter
 
-from exclusions import ZERO_EUI
+import datetime as _dt
+
+from exclusions import ZERO_EUI, HELTEC_1
 
 DENSE_KEY = "device_eui"     # network_stats
 CANON_KEY = "dev_eui"        # adr_control, adr_uplink, adr_downlink
@@ -31,6 +33,20 @@ CANON_KEY = "dev_eui"        # adr_control, adr_uplink, adr_downlink
 
 class JoinGuardError(AssertionError):
     pass
+
+
+# KNOWN, ATTRIBUTED divergences between the two writers (DEC-060). Each entry is ONE
+# frame, held by exactly one writer, with its cause. The guard requires the observed
+# divergence to equal the entries in range EXACTLY: an unregistered difference fails,
+# and so does a registered one that is no longer observed (a stale entry is a lie).
+#   (device, writer_that_HAS_it, f_cnt, UTC reception time, reason)
+KNOWN_DIVERGENCE = [
+    (HELTEC_1, "adr_uplink", 14989, _dt.datetime(2026, 9, 5, 7, 7, 46, tzinfo=_dt.timezone.utc),
+     "Run 004. Nightly restic started 02:07:43 CDT and stops chirpstack-influxdb-bridge "
+     "(the network_stats writer) around the InfluxDB cold copy; this frame arrived 3.7 s "
+     "later. f_cnt 14988 and 14990 are in both writers. The collector buffered it; the "
+     "bridge did not. DEC-047 residue on one writer."),
+]
 
 
 def normalise_device_key(dense_rows, sparse_rows, strict=True):
@@ -93,23 +109,43 @@ def _assert_non_empty(dense, sparse):
 
 def _assert_count_agreement(dense, sparse, strict):
     """adr_uplink and network_stats are written by different processes from the same
-    frames, so they must agree per device, frame for frame.
+    frames, so they must hold THE SAME FRAMES per device.
 
-    Measured 2026-08-29 over 50 minutes: exact agreement on all 8 delivering devices
-    (93/93, 20/20, 100/100, 93/93, 100/100, 92/92, 10/10, 93/93). That makes this a cheap
-    and strong invariant rather than a hopeful one. Divergence means one path dropped
-    frames, and should stop the build.
+    Measured 2026-08-29 over 50 minutes: exact agreement on all 8 delivering devices.
+    DEC-060 tightened this from a per-device COUNT to a per-device multiset of f_cnt
+    (multiset because the attack node restarts f_cnt every episode): two offsetting
+    errors pass a count and fail this. The residual must equal KNOWN_DIVERGENCE in range.
     """
-    d = Counter(r[CANON_KEY] for r in dense if CANON_KEY in r)
-    s = Counter(r[CANON_KEY] for r in sparse
-                if r.get("_measurement") == "adr_uplink" and CANON_KEY in r)
-    if not s:
+    dfc, sfc, span = {}, {}, {}
+    for r in dense:
+        if CANON_KEY in r and "frame_counter" in r:
+            dfc.setdefault(r[CANON_KEY], Counter())[int(r["frame_counter"])] += 1
+    for r in sparse:
+        if r.get("_measurement") == "adr_uplink" and CANON_KEY in r:
+            sfc.setdefault(r[CANON_KEY], Counter())[int(r["fcnt"])] += 1
+            lo, hi = span.get(r[CANON_KEY], (r["_time"], r["_time"]))
+            span[r[CANON_KEY]] = (min(lo, r["_time"]), max(hi, r["_time"]))
+    if not sfc:
         return {"checked": False, "reason": "no adr_uplink rows in the sparse set"}
-    bad = {k: (d.get(k, 0), s[k]) for k in s if d.get(k, 0) != s[k]}
-    if bad and strict:
+
+    observed, expected = set(), set()
+    for dev in sfc:
+        d, u = dfc.get(dev, Counter()), sfc[dev]
+        for f, n in (u - d).items():
+            observed.update((dev, "adr_uplink", f, i) for i in range(n))
+        for f, n in (d - u).items():
+            observed.update((dev, "network_stats", f, i) for i in range(n))
+    for dev, writer, f, t, _why in KNOWN_DIVERGENCE:
+        if dev in span and span[dev][0] <= t <= span[dev][1]:
+            expected.add((dev, writer, f, 0))
+    unexplained = sorted(observed - expected)
+    stale = sorted(expected - observed)
+    if (unexplained or stale) and strict:
         raise JoinGuardError(
-            "Per-device row-count disagreement between adr_uplink and network_stats: %s "
-            "(dense, sparse). These are written by different processes from the same "
-            "frames and agreed exactly on all 8 devices when measured. Divergence means "
-            "one path dropped frames -- investigate before building." % bad)
-    return {"checked": True, "disagreements": bad}
+            "adr_uplink and network_stats do not hold the same frames. Unexplained "
+            "(device, writer-that-has-it, f_cnt, n): %s. Registered but NOT observed: %s. "
+            "One path dropped frames -- investigate, attribute, and register in "
+            "KNOWN_DIVERGENCE before building (DEC-060)." % (unexplained[:5], stale[:5]))
+    return {"checked": True, "frames_compared": sum(sum(c.values()) for c in sfc.values()),
+            "known_divergence_matched": len(expected & observed),
+            "unexplained": unexplained, "stale": stale}
