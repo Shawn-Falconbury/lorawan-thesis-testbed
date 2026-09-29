@@ -1,0 +1,733 @@
+{
+ "design": "DEC-056",
+ "groundtruth_sha256": "f8c1837b6256c2f6646913026aafbca58a2f9a00cb54b48f26c9742941c3aa94",
+ "n_folds": 5,
+ "pairs": [
+  {
+   "attack_episode": 2,
+   "episodes": [
+    1,
+    2
+   ],
+   "fold": 4,
+   "honest_episode": 1,
+   "order": "honest_first",
+   "pair": 1,
+   "strict57": true
+  },
+  {
+   "attack_episode": 4,
+   "episodes": [
+    3,
+    4
+   ],
+   "fold": 3,
+   "honest_episode": 3,
+   "order": "honest_first",
+   "pair": 2,
+   "strict57": true
+  },
+  {
+   "attack_episode": 6,
+   "episodes": [
+    5,
+    6
+   ],
+   "fold": 1,
+   "honest_episode": 5,
+   "order": "honest_first",
+   "pair": 3,
+   "strict57": true
+  },
+  {
+   "attack_episode": 7,
+   "episodes": [
+    7,
+    8
+   ],
+   "fold": 2,
+   "honest_episode": 8,
+   "order": "attack_first",
+   "pair": 4,
+   "strict57": true
+  },
+  {
+   "attack_episode": 9,
+   "episodes": [
+    9,
+    10
+   ],
+   "fold": 1,
+   "honest_episode": 10,
+   "order": "attack_first",
+   "pair": 5,
+   "strict57": true
+  },
+  {
+   "attack_episode": 11,
+   "episodes": [
+    11,
+    12
+   ],
+   "fold": 4,
+   "honest_episode": 12,
+   "order": "attack_first",
+   "pair": 6,
+   "strict57": true
+  },
+  {
+   "attack_episode": 13,
+   "episodes": [
+    13,
+    14
+   ],
+   "fold": 0,
+   "honest_episode": 14,
+   "order": "attack_first",
+   "pair": 7,
+   "strict57": true
+  },
+  {
+   "attack_episode": 15,
+   "episodes": [
+    15,
+    16
+   ],
+   "fold": 0,
+   "honest_episode": 16,
+   "order": "attack_first",
+   "pair": 8,
+   "strict57": true
+  },
+  {
+   "attack_episode": 17,
+   "episodes": [
+    17,
+    18
+   ],
+   "fold": 2,
+   "honest_episode": 18,
+   "order": "attack_first",
+   "pair": 9,
+   "strict57": true
+  },
+  {
+   "attack_episode": 19,
+   "episodes": [
+    19,
+    20
+   ],
+   "fold": 2,
+   "honest_episode": 20,
+   "order": "attack_first",
+   "pair": 10,
+   "strict57": false
+  },
+  {
+   "attack_episode": 22,
+   "episodes": [
+    21,
+    22
+   ],
+   "fold": 3,
+   "honest_episode": 21,
+   "order": "honest_first",
+   "pair": 11,
+   "strict57": true
+  },
+  {
+   "attack_episode": 24,
+   "episodes": [
+    23,
+    24
+   ],
+   "fold": 3,
+   "honest_episode": 23,
+   "order": "honest_first",
+   "pair": 12,
+   "strict57": true
+  },
+  {
+   "attack_episode": 25,
+   "episodes": [
+    25,
+    26
+   ],
+   "fold": 3,
+   "honest_episode": 26,
+   "order": "attack_first",
+   "pair": 13,
+   "strict57": true
+  },
+  {
+   "attack_episode": 28,
+   "episodes": [
+    27,
+    28
+   ],
+   "fold": 4,
+   "honest_episode": 27,
+   "order": "honest_first",
+   "pair": 14,
+   "strict57": true
+  },
+  {
+   "attack_episode": 29,
+   "episodes": [
+    29,
+    30
+   ],
+   "fold": 4,
+   "honest_episode": 30,
+   "order": "attack_first",
+   "pair": 15,
+   "strict57": false
+  },
+  {
+   "attack_episode": 32,
+   "episodes": [
+    31,
+    32
+   ],
+   "fold": 1,
+   "honest_episode": 31,
+   "order": "honest_first",
+   "pair": 16,
+   "strict57": true
+  },
+  {
+   "attack_episode": 34,
+   "episodes": [
+    33,
+    34
+   ],
+   "fold": 4,
+   "honest_episode": 33,
+   "order": "honest_first",
+   "pair": 17,
+   "strict57": true
+  },
+  {
+   "attack_episode": 35,
+   "episodes": [
+    35,
+    36
+   ],
+   "fold": 1,
+   "honest_episode": 36,
+   "order": "attack_first",
+   "pair": 18,
+   "strict57": true
+  },
+  {
+   "attack_episode": 37,
+   "episodes": [
+    37,
+    38
+   ],
+   "fold": 2,
+   "honest_episode": 38,
+   "order": "attack_first",
+   "pair": 19,
+   "strict57": true
+  },
+  {
+   "attack_episode": 39,
+   "episodes": [
+    39,
+    40
+   ],
+   "fold": 1,
+   "honest_episode": 40,
+   "order": "attack_first",
+   "pair": 20,
+   "strict57": true
+  },
+  {
+   "attack_episode": 42,
+   "episodes": [
+    41,
+    42
+   ],
+   "fold": 0,
+   "honest_episode": 41,
+   "order": "honest_first",
+   "pair": 21,
+   "strict57": true
+  },
+  {
+   "attack_episode": 43,
+   "episodes": [
+    43,
+    44
+   ],
+   "fold": 1,
+   "honest_episode": 44,
+   "order": "attack_first",
+   "pair": 22,
+   "strict57": true
+  },
+  {
+   "attack_episode": 45,
+   "episodes": [
+    45,
+    46
+   ],
+   "fold": 4,
+   "honest_episode": 46,
+   "order": "attack_first",
+   "pair": 23,
+   "strict57": true
+  },
+  {
+   "attack_episode": 48,
+   "episodes": [
+    47,
+    48
+   ],
+   "fold": 2,
+   "honest_episode": 47,
+   "order": "honest_first",
+   "pair": 24,
+   "strict57": true
+  },
+  {
+   "attack_episode": 49,
+   "episodes": [
+    49,
+    50
+   ],
+   "fold": 1,
+   "honest_episode": 50,
+   "order": "attack_first",
+   "pair": 25,
+   "strict57": true
+  },
+  {
+   "attack_episode": 51,
+   "episodes": [
+    51,
+    52
+   ],
+   "fold": 0,
+   "honest_episode": 52,
+   "order": "attack_first",
+   "pair": 26,
+   "strict57": true
+  },
+  {
+   "attack_episode": 53,
+   "episodes": [
+    53,
+    54
+   ],
+   "fold": 3,
+   "honest_episode": 54,
+   "order": "attack_first",
+   "pair": 27,
+   "strict57": true
+  },
+  {
+   "attack_episode": 55,
+   "episodes": [
+    55,
+    56
+   ],
+   "fold": 3,
+   "honest_episode": 56,
+   "order": "attack_first",
+   "pair": 28,
+   "strict57": true
+  },
+  {
+   "attack_episode": 57,
+   "episodes": [
+    57,
+    58
+   ],
+   "fold": 2,
+   "honest_episode": 58,
+   "order": "attack_first",
+   "pair": 29,
+   "strict57": true
+  },
+  {
+   "attack_episode": 59,
+   "episodes": [
+    59,
+    60
+   ],
+   "fold": 2,
+   "honest_episode": 60,
+   "order": "attack_first",
+   "pair": 30,
+   "strict57": true
+  },
+  {
+   "attack_episode": 62,
+   "episodes": [
+    61,
+    62
+   ],
+   "fold": 2,
+   "honest_episode": 61,
+   "order": "honest_first",
+   "pair": 31,
+   "strict57": true
+  },
+  {
+   "attack_episode": 64,
+   "episodes": [
+    63,
+    64
+   ],
+   "fold": 3,
+   "honest_episode": 63,
+   "order": "honest_first",
+   "pair": 32,
+   "strict57": true
+  },
+  {
+   "attack_episode": 65,
+   "episodes": [
+    65,
+    66
+   ],
+   "fold": 0,
+   "honest_episode": 66,
+   "order": "attack_first",
+   "pair": 33,
+   "strict57": true
+  },
+  {
+   "attack_episode": 67,
+   "episodes": [
+    67,
+    68
+   ],
+   "fold": 4,
+   "honest_episode": 68,
+   "order": "attack_first",
+   "pair": 34,
+   "strict57": true
+  },
+  {
+   "attack_episode": 70,
+   "episodes": [
+    69,
+    70
+   ],
+   "fold": 4,
+   "honest_episode": 69,
+   "order": "honest_first",
+   "pair": 35,
+   "strict57": true
+  },
+  {
+   "attack_episode": 71,
+   "episodes": [
+    71,
+    72
+   ],
+   "fold": 0,
+   "honest_episode": 72,
+   "order": "attack_first",
+   "pair": 36,
+   "strict57": true
+  },
+  {
+   "attack_episode": 74,
+   "episodes": [
+    73,
+    74
+   ],
+   "fold": 0,
+   "honest_episode": 73,
+   "order": "honest_first",
+   "pair": 37,
+   "strict57": true
+  },
+  {
+   "attack_episode": 75,
+   "episodes": [
+    75,
+    76
+   ],
+   "fold": 0,
+   "honest_episode": 76,
+   "order": "attack_first",
+   "pair": 38,
+   "strict57": true
+  },
+  {
+   "attack_episode": 77,
+   "episodes": [
+    77,
+    78
+   ],
+   "fold": 4,
+   "honest_episode": 78,
+   "order": "attack_first",
+   "pair": 39,
+   "strict57": true
+  },
+  {
+   "attack_episode": 80,
+   "episodes": [
+    79,
+    80
+   ],
+   "fold": 0,
+   "honest_episode": 79,
+   "order": "honest_first",
+   "pair": 40,
+   "strict57": true
+  },
+  {
+   "attack_episode": 82,
+   "episodes": [
+    81,
+    82
+   ],
+   "fold": 2,
+   "honest_episode": 81,
+   "order": "honest_first",
+   "pair": 41,
+   "strict57": true
+  },
+  {
+   "attack_episode": 84,
+   "episodes": [
+    83,
+    84
+   ],
+   "fold": 2,
+   "honest_episode": 83,
+   "order": "honest_first",
+   "pair": 42,
+   "strict57": true
+  },
+  {
+   "attack_episode": 85,
+   "episodes": [
+    85,
+    86
+   ],
+   "fold": 0,
+   "honest_episode": 86,
+   "order": "attack_first",
+   "pair": 43,
+   "strict57": false
+  },
+  {
+   "attack_episode": 88,
+   "episodes": [
+    87,
+    88
+   ],
+   "fold": 1,
+   "honest_episode": 87,
+   "order": "honest_first",
+   "pair": 44,
+   "strict57": true
+  },
+  {
+   "attack_episode": 89,
+   "episodes": [
+    89,
+    90
+   ],
+   "fold": 4,
+   "honest_episode": 90,
+   "order": "attack_first",
+   "pair": 45,
+   "strict57": true
+  },
+  {
+   "attack_episode": 91,
+   "episodes": [
+    91,
+    92
+   ],
+   "fold": 3,
+   "honest_episode": 92,
+   "order": "attack_first",
+   "pair": 46,
+   "strict57": true
+  },
+  {
+   "attack_episode": 94,
+   "episodes": [
+    93,
+    94
+   ],
+   "fold": 3,
+   "honest_episode": 93,
+   "order": "honest_first",
+   "pair": 47,
+   "strict57": true
+  },
+  {
+   "attack_episode": 96,
+   "episodes": [
+    95,
+    96
+   ],
+   "fold": 1,
+   "honest_episode": 95,
+   "order": "honest_first",
+   "pair": 48,
+   "strict57": true
+  },
+  {
+   "attack_episode": 97,
+   "episodes": [
+    97,
+    98
+   ],
+   "fold": 3,
+   "honest_episode": 98,
+   "order": "attack_first",
+   "pair": 49,
+   "strict57": true
+  },
+  {
+   "attack_episode": 100,
+   "episodes": [
+    99,
+    100
+   ],
+   "fold": 4,
+   "honest_episode": 99,
+   "order": "honest_first",
+   "pair": 50,
+   "strict57": true
+  },
+  {
+   "attack_episode": 102,
+   "episodes": [
+    101,
+    102
+   ],
+   "fold": 0,
+   "honest_episode": 101,
+   "order": "honest_first",
+   "pair": 51,
+   "strict57": true
+  },
+  {
+   "attack_episode": 104,
+   "episodes": [
+    103,
+    104
+   ],
+   "fold": 2,
+   "honest_episode": 103,
+   "order": "honest_first",
+   "pair": 52,
+   "strict57": true
+  },
+  {
+   "attack_episode": 105,
+   "episodes": [
+    105,
+    106
+   ],
+   "fold": 1,
+   "honest_episode": 106,
+   "order": "attack_first",
+   "pair": 53,
+   "strict57": true
+  },
+  {
+   "attack_episode": 107,
+   "episodes": [
+    107,
+    108
+   ],
+   "fold": 3,
+   "honest_episode": 108,
+   "order": "attack_first",
+   "pair": 54,
+   "strict57": true
+  },
+  {
+   "attack_episode": 110,
+   "episodes": [
+    109,
+    110
+   ],
+   "fold": 0,
+   "honest_episode": 109,
+   "order": "honest_first",
+   "pair": 55,
+   "strict57": true
+  },
+  {
+   "attack_episode": 111,
+   "episodes": [
+    111,
+    112
+   ],
+   "fold": 2,
+   "honest_episode": 112,
+   "order": "attack_first",
+   "pair": 56,
+   "strict57": true
+  },
+  {
+   "attack_episode": 113,
+   "episodes": [
+    113,
+    114
+   ],
+   "fold": 4,
+   "honest_episode": 114,
+   "order": "attack_first",
+   "pair": 57,
+   "strict57": true
+  },
+  {
+   "attack_episode": 115,
+   "episodes": [
+    115,
+    116
+   ],
+   "fold": 3,
+   "honest_episode": 116,
+   "order": "attack_first",
+   "pair": 58,
+   "strict57": true
+  },
+  {
+   "attack_episode": 118,
+   "episodes": [
+    117,
+    118
+   ],
+   "fold": 1,
+   "honest_episode": 117,
+   "order": "honest_first",
+   "pair": 59,
+   "strict57": true
+  },
+  {
+   "attack_episode": 119,
+   "episodes": [
+    119,
+    120
+   ],
+   "fold": 1,
+   "honest_episode": 120,
+   "order": "attack_first",
+   "pair": 60,
+   "strict57": true
+  }
+ ],
+ "seed": 20260929,
+ "strict57_removed": [
+  10,
+  15,
+  43
+ ]
+}
