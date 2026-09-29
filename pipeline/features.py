@@ -207,14 +207,18 @@ def uplink_metadata_features(ups, dense_rows):
     """
     if not ups:
         return {}
+    # network_stats carries the 32-bit counter, adr_uplink the 16-bit one (DEC-062): match
+    # modulo 2^16, or after a wrap no frame matches and the SF check silently checks nothing.
     dense_by_fc = {}
     for d in dense_rows:
-        dense_by_fc[int(d["frame_counter"])] = d
+        dense_by_fc[int(d["frame_counter"]) % 65536] = d
+    matched = 0
     for u in ups:
         if u.get("sf") is None:
             raise MetadataError("adr_uplink row without sf -- pre-DEC-040 data cannot "
                                 "supply 2.2 and must not be windowed as if it could")
-        d = dense_by_fc.get(int(u["fcnt"]))
+        d = dense_by_fc.get(int(u["fcnt"]) % 65536)
+        matched += d is not None
         if d is not None and int(d["spreading_factor"]) != int(u["sf"]):
             raise MetadataError("sf disagreement at f_cnt %s: adr_uplink %s, network_stats %s"
                                 % (u["fcnt"], u["sf"], d["spreading_factor"]))
@@ -222,6 +226,9 @@ def uplink_metadata_features(ups, dense_rows):
         if not (0 <= ch <= 7 and fr == 903900000 + 200000 * ch):
             raise MetadataError("channel %d / freq %d is off the sub-band 2 plan" % (ch, fr))
 
+    if dense_rows and not matched:
+        raise MetadataError("no adr_uplink frame matched a network_stats frame in this "
+                            "window -- the SF agreement check would have checked nothing")
     sfs = [int(u["sf"]) for u in ups]
     bws = [int(u["bw_hz"]) for u in ups]
     chans = [int(u["channel"]) for u in ups]
@@ -252,7 +259,8 @@ def uplink_metadata_features(ups, dense_rows):
         "meta_iat_mean_s": round(m, 4) if m is not None else None,
         "meta_iat_sd_s": round(sd, 4) if sd is not None else None,
         "meta_rssi_var": round(rv, 4) if rv is not None else None,
-        "meta_fcnt_gap_max": max([b - a for a, b in zip(fcs, fcs[1:])] or [1]),
+        # Modular: a 65535 -> 0 wrap is a gap of 1, not -65535 (DEC-062).
+        "meta_fcnt_gap_max": max([(b - a) % 65536 for a, b in zip(fcs, fcs[1:])] or [1]),
         "meta_payload_len_mode": _mode([int(u["phy_len"]) - 13 - int(u["fopts_len"]) for u in ups]),
     }
 
@@ -289,6 +297,16 @@ def selftest_metadata():
             chk(name, "no raise", "raise")
         except MetadataError:
             chk(name, "raise", "raise")
+    upw = [dict(u, fcnt=(65530 + i) % 65536) for i, u in enumerate(ups[:12])]
+    dw = [dict(d, frame_counter=65530 + i) for i, d in enumerate(dense[:12])]   # 32-bit
+    mw = uplink_metadata_features(upw, dw)
+    chk("across a wrap: 16-bit vs 32-bit counters still match", mw["meta_payload_len_mode"], 8)
+    chk("across a wrap: 65535 -> 0 is a gap of 1", mw["meta_fcnt_gap_max"], 1)
+    try:
+        uplink_metadata_features(ups[:5], [dict(d, frame_counter=d["frame_counter"] + 900) for d in dense[:5]])
+        chk("no frame matched -> raises", "no raise", "raise")
+    except MetadataError:
+        chk("no frame matched -> raises", "raise", "raise")
     print("\nMETADATA SELFTEST %s" % ("FAIL: " + ", ".join(fails) if fails else "PASS"))
     return 1 if fails else 0
 

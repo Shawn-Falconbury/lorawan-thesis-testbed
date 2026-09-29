@@ -35,6 +35,13 @@ class JoinGuardError(AssertionError):
     pass
 
 
+# DEC-062. The writers record f_cnt at DIFFERENT WIDTHS: adr_uplink carries the 16-bit
+# FHDR counter, network_stats ChirpStack's 32-bit reconstruction. After a wrap the same
+# frame is 1965 in one and 67501 (= 65536 + 1965) in the other, at the same instant.
+# Frame identity is therefore compared modulo 2^16.
+FCNT_MOD = 65536
+
+
 # KNOWN, ATTRIBUTED divergences between the two writers (DEC-060). Each entry is ONE
 # frame, held by exactly one writer, with its cause. The guard requires the observed
 # divergence to equal the entries in range EXACTLY: an unregistered difference fails,
@@ -119,10 +126,10 @@ def _assert_count_agreement(dense, sparse, strict):
     dfc, sfc, span = {}, {}, {}
     for r in dense:
         if CANON_KEY in r and "frame_counter" in r:
-            dfc.setdefault(r[CANON_KEY], Counter())[int(r["frame_counter"])] += 1
+            dfc.setdefault(r[CANON_KEY], Counter())[int(r["frame_counter"]) % FCNT_MOD] += 1
     for r in sparse:
         if r.get("_measurement") == "adr_uplink" and CANON_KEY in r:
-            sfc.setdefault(r[CANON_KEY], Counter())[int(r["fcnt"])] += 1
+            sfc.setdefault(r[CANON_KEY], Counter())[int(r["fcnt"]) % FCNT_MOD] += 1
             lo, hi = span.get(r[CANON_KEY], (r["_time"], r["_time"]))
             span[r[CANON_KEY]] = (min(lo, r["_time"]), max(hi, r["_time"]))
     if not sfc:
