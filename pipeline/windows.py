@@ -72,6 +72,31 @@ def dr_from_sf(sf):
 
 
 # ---------------------------------------------------------------- binning
+# DEC-057. How far before the window end a session's last frame may fall and the final
+# window still count as COMPLETE, in units of that session's median inter-uplink gap.
+# The old rule (1 s) dropped the third window of every 90-uplink Phase 2 arm -- uplink
+# 90 lands at 89 x 30 = 2,670 s against a 2,700 s window end -- and that window holds
+# the ADRACKReq keepalive, so the DEC-027 sustained-regime headline had no data.
+PARTIAL_CADENCE_FACTOR = 1.5
+
+
+def _median_gap(rs):
+    gaps = sorted((b["_time"] - a["_time"]).total_seconds() for a, b in zip(rs, rs[1:]))
+    if not gaps:
+        return None
+    m = len(gaps) // 2
+    return gaps[m] if len(gaps) % 2 else (gaps[m - 1] + gaps[m]) / 2.0
+
+
+def is_partial(last_frame, window_end, median_gap):
+    """A final window is partial when the data stops more than 1.5 cadences short of its
+    end (DEC-057). A session with one frame has no cadence: fall back to the strict rule.
+    """
+    slack = (dt.timedelta(seconds=PARTIAL_CADENCE_FACTOR * median_gap)
+             if median_gap else dt.timedelta(seconds=1))
+    return last_frame < window_end - slack
+
+
 def bin_windows(rows, window_secs, anchor="session", drop_partial=True):
     """Group uplink rows into fixed windows. Returns (windows, report)."""
     groups = {}
@@ -79,7 +104,7 @@ def bin_windows(rows, window_secs, anchor="session", drop_partial=True):
         k = (r[CANON], r["session_id"]) if anchor == "session" else (r[CANON], None)
         groups.setdefault(k, []).append(r)
 
-    windows, dropped = [], 0
+    windows, dropped, kept_by_cadence = [], 0, 0
     for k, rs in sorted(groups.items(), key=lambda kv: (str(kv[0][0]), str(kv[0][1]))):
         rs.sort(key=lambda r: r["_time"])
         if anchor == "session":
@@ -97,8 +122,13 @@ def bin_windows(rows, window_secs, anchor="session", drop_partial=True):
         for i in sorted(buckets):
             ws = base + dt.timedelta(seconds=i * window_secs)
             we = ws + dt.timedelta(seconds=window_secs)
-            # A window is partial when the data ends before the window does.
-            partial = (i == last) and (rs[-1]["_time"] < we - dt.timedelta(seconds=1))
+            # A window is partial when the data ends more than 1.5 cadences before the
+            # window does (DEC-057) -- not merely before it: a session of n uplinks spans
+            # n-1 gaps, so its last frame ALWAYS falls one cadence short of an exact multiple.
+            partial = (i == last) and is_partial(rs[-1]["_time"], we, _median_gap(rs))
+            if (i == last and not partial
+                    and rs[-1]["_time"] < we - dt.timedelta(seconds=1)):
+                kept_by_cadence += 1
             if partial and drop_partial:
                 dropped += 1
                 continue
@@ -106,7 +136,37 @@ def bin_windows(rows, window_secs, anchor="session", drop_partial=True):
                 CANON: k[0], "session_id": k[1], "w_index": i,
                 "w_start": ws, "w_end": we, "uplinks": buckets[i],
             })
-    return windows, {"windows": len(windows), "partial_dropped": dropped}
+    return windows, {"windows": len(windows), "partial_dropped": dropped,
+                     "final_kept_by_cadence": kept_by_cadence}
+
+
+def selftest_partial():
+    t0 = dt.datetime(2026, 9, 24, 21, 11, 42, tzinfo=dt.timezone.utc)
+    fails = []
+
+    def sess(n, gap, sid="s1"):
+        return [{CANON: "dev", "session_id": sid, "_time": t0 + dt.timedelta(seconds=gap * i)}
+                for i in range(n)]
+
+    def chk(name, got, exp):
+        ok = got == exp
+        print("  %-60s %-12r %s" % (name, got, "ok" if ok else "EXPECTED %r" % (exp,)))
+        if not ok:
+            fails.append(name)
+
+    w, r = bin_windows(sess(90, 30.0), 900)
+    chk("90 uplinks @30 s: three windows, none dropped", (len(w), r["partial_dropped"]), (3, 0))
+    chk("90 uplinks @30 s: third window kept by cadence", r["final_kept_by_cadence"], 1)
+    w, r = bin_windows(sess(140, 30.0), 900)
+    chk("140 uplinks @30 s (Run 003): 4 full + 1 truly partial", (len(w), r["partial_dropped"]), (4, 1))
+    w, r = bin_windows(sess(80, 30.0), 900)
+    chk("80 uplinks @30 s: data stops 5 min short -> dropped", (len(w), r["partial_dropped"]), (2, 1))
+    w, r = bin_windows(sess(28, 32.24), 900)
+    chk("28 uplinks @32.24 s (sketch cadence): kept", (len(w), r["partial_dropped"]), (1, 0))
+    w, r = bin_windows(sess(1, 30.0), 900)
+    chk("single frame: no cadence, strict rule drops it", (len(w), r["partial_dropped"]), (0, 1))
+    print("\nPARTIAL SELFTEST %s" % ("FAIL: " + ", ".join(fails) if fails else "PASS"))
+    return 1 if fails else 0
 
 
 def session_bounds(uplinks):
@@ -359,10 +419,13 @@ def sweep(gt_path, gt_host, lengths=(300, 900, 3600)):
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--sweep", action="store_true")
+    ap.add_argument("--selftest-partial", action="store_true")
     ap.add_argument("--gt-host", default="pi3")
     ap.add_argument("--gt-path",
                     default="lorawan-data/runs/2026-08-30-run-003/adr_abuse_groundtruth_run003.jsonl")
     a = ap.parse_args()
+    if a.selftest_partial:
+        sys.exit(selftest_partial())
     if a.sweep:
         sys.exit(sweep(a.gt_path, a.gt_host))
     print(__doc__)
