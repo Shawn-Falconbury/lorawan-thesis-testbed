@@ -109,7 +109,12 @@ def stratum(defy, has_session_start, downlink_elicited):
 
 # ---------------------------------------------------------------- session features
 def session_features(window_rows, window_start, ts_key="_time", devaddr_key="devaddr"):
-    """session_id, secs_since_session_start, session_start_in_window (DEC-017).
+    """session_id, diag_window_span_s, session_start_in_window (DEC-017, DEC-061).
+
+    diag_window_span_s was secs_since_session_start until DEC-061. It is the span from the
+    first uplink IN THE WINDOW to the last -- about the window length on every full
+    window -- not time since the session began, which Feature Spec 2.1a defined it as.
+    Renamed so the name says what it measures, and barred from every model.
 
     A session begins at OTAA join, which is visible as a DevAddr change.
 
@@ -118,7 +123,7 @@ def session_features(window_rows, window_start, ts_key="_time", devaddr_key="dev
     if they are, keeping both inflates apparent feature count without adding information.
     """
     if not window_rows:
-        return {"session_id": None, "secs_since_session_start": None,
+        return {"session_id": None, "diag_window_span_s": None,
                 "session_start_in_window": 0}
     rows = sorted(window_rows, key=lambda r: r[ts_key])
     addrs = [r.get(devaddr_key) for r in rows if r.get(devaddr_key)]
@@ -127,7 +132,7 @@ def session_features(window_rows, window_start, ts_key="_time", devaddr_key="dev
     first = rows[0][ts_key]
     return {
         "session_id": session_id,
-        "secs_since_session_start": (rows[-1][ts_key] - first).total_seconds(),
+        "diag_window_span_s": (rows[-1][ts_key] - first).total_seconds(),
         "session_start_in_window": 1 if changed else 0,
     }
 
@@ -380,7 +385,7 @@ def selftest():
     sf = session_features([{"_time": t0, "devaddr": "AAAA"},
                            {"_time": t0 + dt.timedelta(seconds=60), "devaddr": "BBBB"}], t0)
     chk("session start detected via DevAddr change", sf["session_start_in_window"], 1)
-    chk("secs_since_session_start", sf["secs_since_session_start"], 60.0)
+    chk("diag_window_span_s (window span, not session age)", sf["diag_window_span_s"], 60.0)
 
     print("\nSELFTEST %s" % ("FAILED: %s" % fails if fails else "PASS"))
     return 1 if fails else 0

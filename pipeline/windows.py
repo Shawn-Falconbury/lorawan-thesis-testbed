@@ -375,7 +375,6 @@ FAMILY_CONTROL = [
     "actual_dr",
     "dr_gap",
     "session_start_in_window",
-    "secs_since_session_start",
     "dl_present",
     "dl_fopts_len",
     "dl_mac_count",
@@ -403,6 +402,9 @@ NEVER_MODEL = dict([
     ("diag_txpower_delta", "measured NOT to separate at window level (DEC-037)"),
     ("diag_burst_len", "undercounts via the DEC-036 collapse; superseded by "
                        "linkadr_exchange_count"),
+    ("diag_window_span_s", "window span, not session age; near-constant (DEC-061)"),
+    ("secs_since_session_start", "REMOVED DEC-061 -- measured window span under a "
+                                 "session-age name; session_start_in_window carries the signal"),
 ])
 
 # DEC-037 consequence 3. The ablation target is actual_dr, NOT dr_gap alone: dr_gap is
