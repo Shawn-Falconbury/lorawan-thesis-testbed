@@ -216,12 +216,13 @@ EXCLUSIONS = [
     # The start bound is the registration time, minutes BEFORE launch: the extra minutes
     # are on a node that is silent by design outside episodes, so nothing is lost, and
     # the error runs the conservative way.
-    Exclusion("E-015", _at(2026, 9, 24, 21, 6, 0, UTC), None,
+    Exclusion("E-015", _at(2026, 9, 24, 21, 6, 0, UTC), _at(2026, 9, 28, 16, 14, 19, UTC),
               [STM32_NODE2], KIND_EXPERIMENT, True,
               "Phase 2 paired episode run (DEC-048): 60 x (mech_b, honest), 90 uplinks "
               "per arm at 30 s, seed 20260924, order randomised within pair, fresh OTAA "
               "join per episode. Deliberate experiment traffic -- the headline dataset, "
-              "NOT benign baseline. END BOUND OPEN until run_end is observed."),
+              "NOT benign baseline. CLOSED from the run_end record (2026-09-28T16:14:18.524Z), "
+              "rounded UP to 16:14:19 so restore_benign and run_end sit inside the window."),
 
     Exclusion("C-001", None, _at(2026, 8, 21, 22, 11, 0, CDT),
               [STM32_NODE2], KIND_EXPERIMENT, True,
