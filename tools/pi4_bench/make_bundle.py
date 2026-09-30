@@ -1,4 +1,4 @@
-#!$HOME/thesis-env/bin/python
+#!/usr/bin/env python3
 """Build the offline portability-benchmark bundle (Pi 4-class, Analysis Plan deliverable).
 
 Runs on DEB1. Produces a directory that bench.py can run on ANY host with no InfluxDB,
