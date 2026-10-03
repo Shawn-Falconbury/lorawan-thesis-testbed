@@ -1,0 +1,16 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it as below."
+title: "lorawan-thesis-testbed: detecting LoRaWAN ADR abuse on live hardware"
+type: software
+authors:
+  - given-names: Wesley Shawn
+    family-names: Falconbury
+    orcid: "https://orcid.org/0000-0003-0719-0233"
+repository-code: "https://github.com/Shawn-Falconbury/lorawan-thesis-testbed"
+license: MIT
+keywords:
+  - LoRaWAN
+  - IoT security
+  - intrusion detection
+  - anomaly detection
+  - machine learning
