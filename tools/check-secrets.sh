@@ -6,7 +6,9 @@
 #
 #     tools/check-secrets.sh
 #
-# Exit 0 = clean, 1 = something must be removed before pushing.
+# Exit 0 = clean, 1 = something must be removed before pushing,
+# 2 = a check could not run (untracked roster or serial list missing/empty), so the
+# tree is NOT vouched for. Never treat 2 as a pass.
 #
 # It matches key *values*, not variable names -- main.cpp legitimately refers to
 # nwkKey/appKey as identifiers. It excludes itself from the scan, since it
@@ -15,6 +17,7 @@
 set -uo pipefail
 cd "$(git rev-parse --show-toplevel)" || exit 1
 fail=0
+skip=0   # a check that could not run; exit 2 (DEC-074 follow-up)
 
 check () {
   local label=$1 regex=$2 hits
@@ -55,12 +58,15 @@ if [ -f "$ROSTER" ]; then
   if [ -n "$EUIS" ]; then
     PAT=$(echo "$EUIS" | paste -sd'|' -)
     check 'DevEUI values (roster)' "$PAT"
+  else
+    echo "SKIP  DevEUI values (roster) - $ROSTER has no EUIs, cannot verify"
+    skip=1
   fi
 else
   # A check that cannot run must SAY SO. Silently passing is the same failure as an
   # absence that carries no information.
   echo "SKIP  DevEUI values (roster) - $ROSTER absent, cannot verify"
-  RC=1
+  skip=1
 fi
 
 # --- Hardware serials, driven by the untracked list --------------------------------
@@ -75,9 +81,11 @@ if [ -f "$SERIALS" ]; then
     check 'hardware serial values (list)' "$SPAT"
   else
     echo "SKIP  hardware serial values (list) - $SERIALS is empty, cannot verify"
+    skip=1
   fi
 else
   echo "SKIP  hardware serial values (list) - $SERIALS absent, cannot verify"
+  skip=1
 fi
 
 if [ "$fail" -ne 0 ]; then
@@ -85,4 +93,11 @@ if [ "$fail" -ne 0 ]; then
   echo 'Refusing to vouch for this tree. Remove the material above, or gitignore'
   echo 'the file and git rm --cached it, before pushing.'
 fi
-exit $fail
+[ "$fail" -ne 0 ] && exit 1
+if [ "$skip" -ne 0 ]; then
+  echo
+  echo 'A check could not run (SKIP above). Restore the untracked file before'
+  echo 'pushing -- an unverifiable tree is not a clean one.'
+  exit 2
+fi
+exit 0
