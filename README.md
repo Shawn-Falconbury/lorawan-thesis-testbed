@@ -1,115 +1,175 @@
 # LoRaWAN Thesis Testbed
 
-Experimental code for a Master's thesis in Information Technology (Network Design
-and Security) on **LoRaWAN security and ML-based anomaly detection**.
+Code for a Master's thesis in Information Technology (Network Design and Security)
+at Liberty University: **machine-learning detection of Adaptive Data Rate (ADR)
+abuse on live LoRaWAN hardware**.
 
-The testbed pairs a benign traffic baseline against a set of attack mechanisms so
-that detector performance can be measured against a known ground truth.
+The testbed runs real end nodes against a real gateway and network server - no
+simulation - and records the uplink metadata and the MAC-layer ADR control-plane
+exchanges that the detectors learn from. The attack under study, *Mechanism B*, is
+an enrolled device that keeps the ADR bit set but refuses the network's data-rate
+commands, answering every `LinkADRReq` with a NACK while holding its own
+self-selected low data rate.
+
+> **Responsible use.** This repository contains attack code. It is published for
+> reproducibility of the thesis results. Run it only against devices and networks
+> you own or are explicitly authorized to test. The attack behaviour is off by
+> default and does not survive a power cycle (see *Experimental design*).
 
 ## Layout
 
 ```
-collector/                Host-side drivers (Python)
-  uplinker.py             Benign LoRaWAN 1.1 baseline generator  -- CONTROL condition
-  adr_abuse.py            ADR-abuse attack harness, Mechanism A  -- TREATMENT condition
-firmware/
-  lilygo-t3v16/           LILYGO T3 v1.6   (ESP32 + SX127x, RadioLib, LoRaWAN 1.1)
-  heltec-v3/              Heltec WiFi LoRa 32 V3 (ESP32-S3 + SX1262, RadioLib, 1.1)
-  mkrwan-1310/            Arduino MKR WAN 1310 (factory DevEUI)
-udev/                     Device-naming rules template
+collector/                 Lab-side drivers and the data collector (Python)
+  uplinker.py              Benign baseline traffic: fixed 8-byte uplink, every node
+  adr_abuse.py             Episode driver for the attacker node - writes ground truth
+  adr_control_collector.py Tails ChirpStack frame logs, decodes MAC commands -> InfluxDB
+  GROUNDTRUTH_SCHEMA.md    Ground-truth record format (+ a sample record)
+pipeline/                  Feature extraction and evaluation
+  influx.py  frozen.py     Data access: live InfluxDB, or checksummed run exports
+  exclusions.py            Excluded nodes and time ranges, as code
+  groundtruth.py  join.py  Measured attack state joined to uplinks, with guards
+  windows.py  features.py  Device-time-window builder and feature families
+  folds.py                 Pre-registered cross-validation folds (+ committed JSON)
+  evaluate.py              Phase 3 evaluation harness, pre-registration gated
+  evaluate_run006.py       Benign-stuck-at-DR0 comparator (Run 006)
+  roster.sample.py         Device roster template (real roster is untracked)
+notebooks/                 Feature extraction and evaluation/figures notebooks
+firmware/                  End-node firmware (PlatformIO)
+  lilygo-t3v16/            LILYGO T3 v1.6 (ESP32 + SX127x, RadioLib, LoRaWAN 1.1)
+  heltec-v3/               Heltec WiFi LoRa 32 V3 (ESP32-S3 + SX1262, RadioLib)
+  mkrwan-1310/             Arduino MKR WAN 1310
+gateway/lr1302/            Spare LR1302 gateway config template and reset script
+udev/                      Stable device-naming rules (template)
+tools/                     Pre-push secrets gate, firmware build and recovery helpers
+ENVIRONMENT.md             Frozen analysis environment: provenance and validation
+requirements.txt           Lockfile - the single authority on library versions
+validate_env.py            Environment validation script
 ```
 
-STM32 B-L072Z-LRWAN1 firmware lives in a **separate repository**, a fork of
-`hardwario/lora-modem`, because it carries upstream history and a submodule.
-That is where the Mechanism B ADR-abuse implementation lives.
+The attacker firmware (STM32 B-L072Z-LRWAN1) lives in separate forks, because it
+carries upstream history and a submodule:
 
-## Experimental conditions
+- [`Shawn-Falconbury/lora-modem`](https://github.com/Shawn-Falconbury/lora-modem),
+  branch `adr-abuse-mechB` - fork of `hardwario/lora-modem`
+- [`Shawn-Falconbury/LoRaMac-node`](https://github.com/Shawn-Falconbury/LoRaMac-node),
+  branch `adr-abuse-mechB` - fork of `janakj/LoRaMac-node`; the stack submodule
+  carrying the Mechanism B change
 
-**Control** -- `collector/uplinker.py` drives an STM32 B-L072Z node over its
-ST-Link virtual COM port, emitting a fixed 12-byte payload every 30 s. It
-re-applies the research baseline (DR3, ADR off, US915 sub-band 2) after every
-successful join, because an OTAA join resets the data rate to the US915 region
-default of DR0/SF10. Without that re-application the baseline silently drifts.
+`tools/build-stm32-fw.sh` clones the fork and refuses to build unless the
+submodule actually contains the Mechanism B code.
 
-**Treatment** -- two ADR-abuse variants:
+## Experimental design
 
-- *Mechanism A, data-plane* -- `collector/adr_abuse.py`, host-side. Forces the
-  node out of network ADR and self-selects DR0 (SF10/BW125) at maximum TX power
-  on an excellent link, producing a low-data-rate / high-link-quality
-  contradiction and roughly 8x the SF7 time-on-air.
-- *Mechanism B, control-plane* -- firmware-side, in the STM32 fork. A volatile
-  `g_adr_defy` flag makes the node clear the DataRateACK bit in its `LinkADRAns`
-  so the answer is a NACK, and decline the network-commanded DR/TxPower, holding
-  its self-selected SF10. Armed at runtime over AT.
+One STM32 node is the designated attacker; the rest of the fleet generates benign
+baseline traffic. `collector/adr_abuse.py` drives the attacker in **paired
+episodes** - an attack episode and an honest episode on the same board, in
+randomised order within each pair - so the comparison isolates the attack
+behaviour from the board and its radio path.
 
-  It is deliberately volatile and defaults to off: the same binary is both the
-  benign and the malicious node, and a power cycle guarantees a return to benign
-  behaviour so an interrupted run cannot contaminate later baseline capture.
+| Mode | ADR | Defiance | Behaviour |
+|---|---|---|---|
+| `honest` | on | off | Network commands the data rate up; the node complies |
+| `mech_b` | on | **on** | Node NACKs `LinkADRReq` and holds its self-selected DR0 |
+| `mech_a` | off | - | Data-plane variant: self-selected DR0 at max power. Retained in the driver, outside the thesis scope |
+
+Defiance is a volatile firmware flag, armed at runtime over the AT interface and
+off by default. The same binary is both the benign and the malicious node, and a
+power cycle always returns it to benign behaviour, so an interrupted run cannot
+contaminate later baseline capture.
+
+Ground truth is what the modem **reports** for each uplink, not what the driver
+intended: the driver reads the flag back and records the measured state.
+
+All fleet nodes send the same 8-byte payload on fPort 2, so no model can separate
+the classes on payload length alone.
+
+## Analysis
+
+The pipeline computes every reported figure from **checksummed run exports**, never
+from the live database (`pipeline/frozen.py`). The cross-validation folds and the
+evaluation settings were committed before any model was fit. The harnesses refuse
+to run on an unratified configuration, a dirty working tree, or a pinned input
+whose hash no longer matches.
+
+Three one-class detectors are evaluated: Isolation Forest, One-Class SVM and a
+shallow autoencoder.
+
+**Data is not in this repository.** Ground-truth files and run exports live in
+dated, checksummed run directories outside the repo. The repo keeps the schema
+and one sample record. Anonymized datasets will be released separately.
+
+### Environment
+
+The analysis runs on Python 3.13 in a frozen virtualenv. `requirements.txt` is
+the complete lockfile and the only authority on versions; `ENVIRONMENT.md`
+records its provenance and checksum.
+
+```bash
+python3 -m venv ~/thesis-env
+~/thesis-env/bin/pip install -r requirements.txt
+~/thesis-env/bin/python validate_env.py
+```
+
+## Network context
+
+Nodes join a **ChirpStack v4** network server (US915, sub-band 2) through a
+RAK5146 concentrator gateway. The collector reads ChirpStack's per-device Redis
+frame-log streams, where MAC commands are logged decrypted, and writes to
+InfluxDB 2.x.
 
 ## Hardware setup
 
-Serial device numbering is assigned in plug order and changes on every replug, so
-the drivers target stable udev symlinks instead: `/dev/lora-stm32-a`,
-`/dev/lora-stm32-b`, `/dev/lora-lilygo-a`, `/dev/lora-lilygo-b`.
+Serial device numbers are assigned in plug order and change on every replug, so
+the drivers use stable udev symlinks instead (`/dev/lora-stm32-a`, and so on).
 
 ```bash
 cp udev/70-lorawan-nodes.rules.example /tmp/70-lorawan-nodes.rules
 # replace each REPLACE_WITH placeholder with your own device serial, found via:
 #   udevadm info -q property -n /dev/ttyACM0 | grep ID_SERIAL_SHORT
-
 sudo cp /tmp/70-lorawan-nodes.rules /etc/udev/rules.d/
 sudo udevadm control --reload-rules
 sudo udevadm trigger --subsystem-match=tty --action=change
 ```
 
-The rules set `MODE=0660 GROUP=dialout`, so a non-root service account in the
-`dialout` group can open the ports. No absolute paths or hardware serials are
-baked into the tracked source.
-
-## Secrets
-
-**No OTAA key material is tracked in this repository.** Each firmware project
-expects an untracked `src/secrets.h`:
-
-```bash
-cd firmware/lilygo-t3v16
-cp src/secrets.h.example src/secrets.h    # then fill in this node's credentials
-```
-
-Two physical nodes of each board type are used. Their credentials live in an
-untracked `secrets/` directory beside each project; switching which node a build
-targets is:
-
-```bash
-cp secrets/node1.h src/secrets.h          # or node2.h
-```
-
-`.gitignore` blocks `secrets.h`, `secrets/` and `keys*.txt`. Before any push,
-confirm no key material is tracked -- this must print nothing:
-
-```bash
-git ls-files | xargs grep -lE 'nwkKey|appKey' 
-```
-
-## Network context
-
-Nodes join a **ChirpStack v4** network server (US915, sub-band 2) via a RAK5146
-concentrator gateway. Captured uplinks feed the ML anomaly-detection analysis.
-
-## Requirements
-
-**Host** -- Python 3.13 with `pyserial`:
-
-```bash
-python3 -m venv collector/venv
-collector/venv/bin/pip install pyserial
-```
-
-**Firmware** -- PlatformIO; RadioLib for the ESP32 boards.
+The rules set `MODE=0660 GROUP=dialout`, so a non-root account in `dialout` can
+open the ports.
 
 The MKR WAN 1310 environment uses a locally built ARM toolchain, referenced
-through an environment variable so no absolute path is baked into the repo:
+through an environment variable:
 
 ```bash
 export ARM_TOOLCHAIN_DIR=/path/to/your/arm-toolchain
 ```
+
+## Secrets and identifiers
+
+**No key material or device identifiers are tracked in this repository.** Each
+has an untracked home and a committed template:
+
+| Untracked file | Holds | Template |
+|---|---|---|
+| `firmware/<board>/src/secrets.h` | OTAA credentials for one node | `secrets.h.example` |
+| `pipeline/roster.py` | Fleet DevEUIs | `roster.sample.py` |
+| `tools/lab-serials.txt` | Lab hardware serials, one per line | - |
+
+```bash
+cp firmware/lilygo-t3v16/src/secrets.h.example firmware/lilygo-t3v16/src/secrets.h
+cp pipeline/roster.sample.py pipeline/roster.py
+```
+
+Run the gate after `git add` and before every push:
+
+```bash
+tools/check-secrets.sh    # 0 = clean, 1 = something must be removed, 2 = a check could not run
+```
+
+It matches secret **values**, not variable names, and treats a check that cannot
+run (exit 2) as a failure, never a pass.
+
+## Licence and citation
+
+Code is released under the [MIT Licence](LICENSE). To cite this software, use
+GitHub's *Cite this repository* button, which reads [`CITATION.cff`](CITATION.cff).
+
+Author: Wesley Shawn Falconbury -
+ORCID [0000-0003-0719-0233](https://orcid.org/0000-0003-0719-0233)
