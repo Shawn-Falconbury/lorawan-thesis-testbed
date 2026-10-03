@@ -42,7 +42,7 @@ check 'DevEUI literals'      'devEUI *= *0x[0-9A-Fa-f]{16}|DevEUI=[0-9A-Fa-f]{16
 check 'personal email'       '@gmail\.com'
 check 'absolute home paths'  '/home/[a-z]+'
 check 'internal hosts / IPs' '0x5\.net|172\.18\.[0-9]'
-check 'lab hardware serials' '0670FF|0671FF|<usb-serial>|<usb-serial>'
+check 'ST-Link serial prefixes'  '0670FF|0671FF'
 
 # --- DevEUI values, driven by the untracked roster -------------------------------
 # The nine fleet DevEUIs nearly reached a tracked file on 2026-08-30 because the
@@ -61,6 +61,23 @@ else
   # absence that carries no information.
   echo "SKIP  DevEUI values (roster) - $ROSTER absent, cannot verify"
   RC=1
+fi
+
+# --- Hardware serials, driven by the untracked list --------------------------------
+# Until DEC-074 (2026-10-03) the full USB-bridge serials were hard-coded in the pattern
+# above -- which published them in THIS file, the one file the gate never scans. They
+# now live in the UNTRACKED tools/lab-serials.txt (gitignored), one serial per line,
+# '#' comments allowed, and are matched by VALUE, as the roster DevEUIs are.
+SERIALS="tools/lab-serials.txt"
+if [ -f "$SERIALS" ]; then
+  SPAT=$(grep -vE '^[[:space:]]*(#|$)' "$SERIALS" | sort -u | paste -sd'|' -)
+  if [ -n "$SPAT" ]; then
+    check 'hardware serial values (list)' "$SPAT"
+  else
+    echo "SKIP  hardware serial values (list) - $SERIALS is empty, cannot verify"
+  fi
+else
+  echo "SKIP  hardware serial values (list) - $SERIALS absent, cannot verify"
 fi
 
 if [ "$fail" -ne 0 ]; then

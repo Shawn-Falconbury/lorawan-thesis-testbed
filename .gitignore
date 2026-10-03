@@ -36,3 +36,4 @@ __pycache__/
 *.elf
 *.hex
 pipeline/roster.py
+tools/lab-serials.txt
