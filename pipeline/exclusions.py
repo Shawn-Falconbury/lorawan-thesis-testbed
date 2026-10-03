@@ -224,6 +224,17 @@ EXCLUSIONS = [
               "NOT benign baseline. CLOSED from the run_end record (2026-09-28T16:14:18.524Z), "
               "rounded UP to 16:14:19 so restore_benign and run_end sit inside the window."),
 
+    # OPEN-J / Run 006 (DEC-071). Registered BEFORE the ADR-plugin restart, END OPEN -- the
+    # E-015 pattern. Covers plugin bring-up, the profile move, the smoke test, the run and
+    # the profile restore. Close the end from the OBSERVED profile-restore time.
+    Exclusion("E-016", _at(2026, 10, 3, 16, 15, 0, UTC), None,
+              [STM32_NODE2], KIND_EXPERIMENT, True,
+              "OPEN-J Run 006 (DEC-071): honest episodes with the server holding DR0 / max "
+              "TX power via the fixed_dr0_maxpower ADR plugin on a cloned device profile. "
+              "Benign-stuck-at-DR0 comparator -- NOT benign baseline and NOT Run 005. Covers "
+              "plugin bring-up, profile move, smoke test, run and profile restore. Close the "
+              "end from the OBSERVED profile-restore time, never from intent."),
+
     Exclusion("C-001", None, _at(2026, 8, 21, 22, 11, 0, CDT),
               [STM32_NODE2], KIND_EXPERIMENT, True,
               "Attack node left at DR0 in Mechanism B state. Label RESOLVED as attack "

@@ -31,6 +31,9 @@ Usage:
   adr_abuse.py --plan                       print the episode plan, transmit nothing
   adr_abuse.py --pairs 12                   12 x (mech_b, honest) randomised within pair
   adr_abuse.py --pairs 8 --mechanism mech_a  pair mech_a against honest instead
+  adr_abuse.py --mechanism honest --episodes 60   honest-ONLY plan, no pairing (Run 006,
+                                            DEC-071: benign comparator; the server-side
+                                            ADR plugin, not the driver, holds DR0)
   adr_abuse.py --uplinks 20 --interval 30   episode length / cadence
 """
 import serial, time, os, sys, json, random, signal, argparse, datetime
@@ -237,7 +240,9 @@ def main():
     global _running
     ap = argparse.ArgumentParser()
     ap.add_argument("--pairs", type=int, default=10, help="attack/honest pairs")
-    ap.add_argument("--mechanism", choices=["mech_b", "mech_a"], default="mech_b")
+    ap.add_argument("--mechanism", choices=["mech_b", "mech_a", "honest"], default="mech_b")
+    ap.add_argument("--episodes", type=int, default=None,
+                    help="--mechanism honest only: number of honest episodes (DEC-071)")
     ap.add_argument("--uplinks", type=int, default=UPLINKS)
     ap.add_argument("--interval", type=float, default=INTERVAL)
     ap.add_argument("--seed", type=int, default=None, help="RNG seed; recorded in ground truth")
@@ -247,8 +252,14 @@ def main():
     seed = a.seed if a.seed is not None else int(time.time())
     random.seed(seed)
     plan = []
-    for _ in range(a.pairs):
-        pair = [a.mechanism, "honest"]; random.shuffle(pair); plan += pair
+    if a.mechanism == "honest":
+        # DEC-071: honest-only plan. Nothing to randomise -- every episode is the same arm.
+        if not a.episodes: ap.error("--mechanism honest requires --episodes N")
+        plan = ["honest"] * a.episodes
+    else:
+        if a.episodes: ap.error("--episodes applies to --mechanism honest only")
+        for _ in range(a.pairs):
+            pair = [a.mechanism, "honest"]; random.shuffle(pair); plan += pair
     mins = len(plan) * (a.uplinks * a.interval + 25) / 60.0
 
     if a.plan:
@@ -271,6 +282,7 @@ def main():
         log("=== RUN START seed=%d episodes=%d est %.0f min ===" % (seed, len(plan), mins))
         log("ground truth -> %s" % gtpath)
         gt({"type": "run_start", "seed": seed, "plan": plan, "uplinks_per_episode": a.uplinks,
+            "mode": "honest_only" if a.mechanism == "honest" else "paired",
             "interval_s": a.interval, "payload_len": len(PAYLOAD), "port": PORT})
         for i, mech in enumerate(plan, 1):
             if not _running: break
