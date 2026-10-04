@@ -1,0 +1,44 @@
+# EXAMPLE - install as /etc/systemd/system/lora-pkt-fwd.service after replacing
+# <user> with the account that owns the sx1302_hal build. Copied from the live
+# unit on the LR1302 warm-spare gateway; only the user name and home path differ.
+#
+[Unit]
+# Semtech UDP packet forwarder for the Elecrow LR1302-SPI-US915 (SX1302).
+#
+# WARM SPARE -- deliberately `disabled`. rakpios is the live gateway and the
+# thesis methodology (3.2.1) describes a SINGLE-gateway topology. Starting this
+# unit puts a second entry in every uplink's rxInfo array, which perturbs the
+# RSSI-variance feature used by the Isolation Forest and One-Class SVM models.
+#
+# Start it ONLY when rakpios has failed:   sudo systemctl start lora-pkt-fwd
+# Record the failover time -- a different concentrator in a different position
+# shifts the RSSI/SNR distribution and is a covariate for the dataset.
+Description=Semtech LoRa packet forwarder (LR1302 SX1302, US915 sub-band 2) - WARM SPARE
+Documentation=https://github.com/Lora-net/sx1302_hal
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# Runs unprivileged. Stock Raspberry Pi OS already places the default user in spi/gpio/i2c,
+# and /dev/spidev0.0, /dev/gpiochip0, /dev/i2c-1 are all 0660 root:<group>.
+# Verified 2026-08-19: chip_id ran as an unprivileged user with RC=0. Root is not required.
+User=<user>
+Group=<user>
+SupplementaryGroups=spi gpio i2c dialout
+
+# lora_pkt_fwd reads global_conf.json AND invokes ./reset_lgw.sh from its cwd.
+# Both must live here. WorkingDirectory is load-bearing, not cosmetic.
+WorkingDirectory=/home/<user>/sx1302_hal/packet_forwarder
+ExecStart=/home/<user>/sx1302_hal/packet_forwarder/lora_pkt_fwd
+
+# Once activated this is carrying the whole collection pipeline -- self-heal.
+Restart=always
+RestartSec=15
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=lora-pkt-fwd
+
+[Install]
+WantedBy=multi-user.target
