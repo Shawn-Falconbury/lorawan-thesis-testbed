@@ -25,7 +25,7 @@ from collections import Counter
 
 import datetime as _dt
 
-from exclusions import ZERO_EUI, HELTEC_1
+from exclusions import ZERO_EUI, HELTEC_1, STM32_NODE2
 
 DENSE_KEY = "device_eui"     # network_stats
 CANON_KEY = "dev_eui"        # adr_control, adr_uplink, adr_downlink
@@ -53,6 +53,11 @@ KNOWN_DIVERGENCE = [
      "(the network_stats writer) around the InfluxDB cold copy; this frame arrived 3.7 s "
      "later. f_cnt 14988 and 14990 are in both writers. The collector buffered it; the "
      "bridge did not. DEC-047 residue on one writer."),
+    (STM32_NODE2, "adr_uplink", 67, _dt.datetime(2026, 10, 4, 7, 6, 35, 963341, tzinfo=_dt.timezone.utc),
+     "Run 006 episode 18. Nightly restic started 02:06:31 CDT and stopped InfluxDB 02:06:33-34; "
+     "this frame (the fPort-0 keepalive reply, DEC-072) arrived ~2 s later. f_cnt 66 and 68 "
+     "are in both writers. The collector buffered it; the network_stats bridge did not. "
+     "Same DEC-047 residue as the Run 004 entry above."),
 ]
 
 
