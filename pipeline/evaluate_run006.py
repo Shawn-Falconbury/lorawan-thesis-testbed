@@ -454,7 +454,13 @@ def full_run(export_dir):
     p3res = json.load(io.open(os.path.join(PHASE3_DIR, "results.json"), encoding="utf-8"))
     p3fpr = dict(((x["model"], x["family"], x["ablation"]), x["fpr"])
                  for x in p3res["supplementary_fleet_fpr"])
-    fleet6, _ = windows.build_baseline(qa, bounds[0], bounds[1],
+    # The fleet window ends at run_end itself, not run_end + 1 s (ratified by Shawn
+    # 2026-10-05): the two writers stamp the same frame up to ~0.25 s apart, and a
+    # HELTEC_1 frame at 15:10:54.28 straddled run_end + 1 s (adr_uplink inside,
+    # network_stats outside), which the DEC-060 guard correctly refuses. Drift control
+    # only; the DR0 build keeps run_end + 1 s (Node2 is silent after run_end).
+    fleet_stop = (dt.datetime.fromisoformat(bounds[1]) - dt.timedelta(seconds=1)).isoformat()
+    fleet6, _ = windows.build_baseline(qa, bounds[0], fleet_stop,
                                        [getattr(roster, n) for n in ev.ADMITTED],
                                        ev.PREREG["window_secs"])
     train0, _ = ev.split(base, ep, 0, False)
@@ -482,6 +488,7 @@ def full_run(export_dir):
     prov.update(prereg_run006_sha256=prereg_sha(), prereg_run006_ratified=PREREG_RUN006_RATIFIED,
                 run006_export=os.path.basename(export_dir),
                 run006_manifest_sha256=ev._sha_file(man), run006_bounds=bounds,
+                drift_window=(bounds[0], fleet_stop),
                 reproduction_gate={"compared": gate["compared"], "mismatch": 0, "missing": 0})
     stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     out_dir = os.path.join(OUT_ROOT, "%s-%s" % (stamp, prov["commit"][:7]))
