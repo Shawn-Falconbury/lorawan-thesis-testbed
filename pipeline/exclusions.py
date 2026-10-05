@@ -226,14 +226,16 @@ EXCLUSIONS = [
 
     # OPEN-J / Run 006 (DEC-071). Registered BEFORE the ADR-plugin restart, END OPEN -- the
     # E-015 pattern. Covers plugin bring-up, the profile move, the smoke test, the run and
-    # the profile restore. Close the end from the OBSERVED profile-restore time.
-    Exclusion("E-016", _at(2026, 10, 3, 16, 15, 0, UTC), None,
+    # the profile restore. Closed from the OBSERVED profile-restore time (2026-10-05).
+    Exclusion("E-016", _at(2026, 10, 3, 16, 15, 0, UTC), _at(2026, 10, 5, 16, 1, 3, UTC),
               [STM32_NODE2], KIND_EXPERIMENT, True,
               "OPEN-J Run 006 (DEC-071): honest episodes with the server holding DR0 / max "
               "TX power via the fixed_dr0_maxpower ADR plugin on a cloned device profile. "
               "Benign-stuck-at-DR0 comparator -- NOT benign baseline and NOT Run 005. Covers "
               "plugin bring-up, profile move, smoke test, run and profile restore. Close the "
-              "end from the OBSERVED profile-restore time, never from intent."),
+              "end from the OBSERVED profile-restore time, never from intent. CLOSED: "
+              "Node2 moved back to the original profile at 2026-10-05 16:01:02.679Z "
+              "(re-queried); end rounded UP to 16:01:03. run_end was 15:10:53.317Z."),
 
     Exclusion("C-001", None, _at(2026, 8, 21, 22, 11, 0, CDT),
               [STM32_NODE2], KIND_EXPERIMENT, True,
