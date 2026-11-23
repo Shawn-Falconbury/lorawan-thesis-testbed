@@ -337,6 +337,7 @@ def live(r,w):
         # A blocking XREAD that returns nothing raises TimeoutError; that is the normal
         # idle path on a quiet network, NOT a fault. Letting it propagate is what crashed
         # this collector 14 times on 2026-08-18 and cost ~2.8 days of coverage.
+        if not keys: time.sleep(5); continue
         try:
             batch=r.xread(keys,block=5000,count=200)
         except redis.exceptions.TimeoutError:
