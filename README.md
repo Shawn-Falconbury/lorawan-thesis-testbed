@@ -1,7 +1,7 @@
 # LoRaWAN Thesis Testbed
 
-Code for a Master's thesis in Information Technology (Network Design and Security)
-at Liberty University: **machine-learning detection of Adaptive Data Rate (ADR)
+Code for a master's thesis research project: **machine-learning detection of Adaptive
+Data Rate (ADR)
 abuse on live LoRaWAN hardware**.
 
 The testbed runs real end nodes against a real gateway and network server - no
