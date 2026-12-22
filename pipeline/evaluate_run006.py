@@ -61,6 +61,12 @@ PHASE3_SCORES_SHA = "38ce155992eadfd35b1d6bf74efef0fc602a20522c17a6b3874750af462
 PHASE3_RESULTS_SHA = "cba3be9a75769fde67b75d637aa10f381715ca6e7d42c2ff97ac4f6a043fb3e0"
 PHASE3_PREREG_SHA = "b1b524329ec43cebb522e2ef083e5603dcf3f98b2e0c7a13ab23fd6546a56e84"
 PHASE3_DATASET_SHA = "ebe5d4bebce76808ae521dec9b301f6da8b6d030a6d77c6bcb466779eb565c72"
+# The published copy of the Run 004/005 exports replaces device and gateway EUIs.
+# dataset_sha covers dev_eui, so that copy rebuilds to its own hash, from feature rows
+# identical to the original (DEC-080). Either copy may enter the reproduction gate. The
+# gate itself is unchanged: every stored Phase 3 window score must reproduce exactly.
+PUBLIC_DATASET_SHA = "8b839c30d0514a2001a5138ca4c60fd0c93f24737312419c9c2278fea3471ad9"
+ACCEPTED_DATASET_SHAS = (PHASE3_DATASET_SHA, PUBLIC_DATASET_SHA)
 
 SEED_RUN006 = 20261006            # Run 006 driver seed; chosen at launch, before any data
 OUT_ROOT = os.path.expanduser("~/thesis-data/run006-eval")
@@ -386,7 +392,7 @@ def repro(quick=False):
     qa = frozen.FrozenQuery()
     base, ep, fleet, _ = ev.assemble(qa)
     dsha = ev.dataset_sha(base, ep, fleet)
-    print("dataset sha256 %s %s" % (dsha[:16], "ok" if dsha == PHASE3_DATASET_SHA else "MISMATCH"))
+    print("dataset sha256 %s %s" % (dsha[:16], "ok" if dsha in ACCEPTED_DATASET_SHAS else "MISMATCH"))
     p3 = load_phase3_scores()
     cells = [(m, f, a) for f, a in ev.PREREG["feature_sets"] for m in ev.PREREG["models"]]
     if quick:
@@ -397,7 +403,7 @@ def repro(quick=False):
         score_cells(base, ep, [], strict, cells, p3, rep)
         print("  %s: %d cells, %.0f s" % ("strict57" if strict else "admitted60", len(cells),
                                          time.perf_counter() - t0))
-    ok = dsha == PHASE3_DATASET_SHA and not rep["mismatch"] and not rep["missing"]
+    ok = dsha in ACCEPTED_DATASET_SHAS and not rep["mismatch"] and not rep["missing"]
     print("compared %d rows; mismatches %d; missing %d" % (rep["compared"], len(rep["mismatch"]),
                                                           len(rep["missing"])))
     for m in rep["mismatch"][:10]:
@@ -421,7 +427,7 @@ def full_run(export_dir):
         raise Run006Error("expected one ground-truth jsonl in the Run 006 export")
     qa = frozen.FrozenQuery(frozen.RUN004, frozen.RUN005, export_dir)
     base, ep, fleet, info = ev.assemble(qa)
-    if ev.dataset_sha(base, ep, fleet) != PHASE3_DATASET_SHA:
+    if ev.dataset_sha(base, ep, fleet) not in ACCEPTED_DATASET_SHAS:
         raise Run006Error("Run 004/005 dataset no longer reproduces Phase 3")
     dr0, adm, rep006, bounds = assemble_run006(qa, os.path.join(export_dir, gts[0]))
     n_adm = sum(1 for a in adm.values() if a["admitted"])

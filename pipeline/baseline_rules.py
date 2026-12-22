@@ -104,7 +104,7 @@ def run(export_dir):
     qa = frozen.FrozenQuery(frozen.RUN004, frozen.RUN005, export_dir)
     base, ep, fleet5, _ = ev.assemble(qa)
     dsha = ev.dataset_sha(base, ep, fleet5)
-    if dsha != r6.PHASE3_DATASET_SHA:
+    if dsha not in r6.ACCEPTED_DATASET_SHAS:
         raise SystemExit("REFUSING: Run 004/005 dataset no longer reproduces Phase 3")
     dr0, adm, _, bounds = r6.assemble_run006(qa, os.path.join(export_dir, gts[0]))
     fleet_stop = (dt.datetime.fromisoformat(bounds[1]) - dt.timedelta(seconds=1)).isoformat()
