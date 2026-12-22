@@ -96,7 +96,24 @@ shallow autoencoder.
 
 **Data is not in this repository.** Ground-truth files and run exports live in
 dated, checksummed run directories outside the repo. The repo keeps the schema
-and one sample record. Anonymized datasets will be released separately.
+and one sample record.
+
+### Public data set
+
+The run exports and stored results behind the reported figures are published as
+*LoRaWAN ADR-abuse testbed: Seven-day benign baseline, 60 paired attack and honest
+episodes, and a 60-episode follow-up run* (CC BY 4.0):
+<https://doi.org/10.5281/zenodo.25539587>.
+
+To reproduce the results from it, unpack the data set so that its run directories
+sit under `~/thesis-data/`, copy `pipeline/roster.sample.py` to `pipeline/roster.py`,
+and run the harnesses. Device and gateway EUIs in the public copy are placeholders,
+so it rebuilds to its own dataset hash. From release `v1.0.1` the harnesses accept
+that hash as well as the original. The script that built the public copy is in
+`tools/public-dataset/`.
+
+The results paper and the stored result directories cite commit IDs from before
+publication. [`COMMIT_MAP.md`](COMMIT_MAP.md) maps each one to its ID here.
 
 ### Environment
 

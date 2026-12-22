@@ -2,6 +2,7 @@ cff-version: 1.2.0
 message: "If you use this software, please cite it as below."
 title: "lorawan-thesis-testbed: detecting LoRaWAN ADR abuse on live hardware"
 type: software
+version: "1.0.1"
 authors:
   - given-names: Wesley Shawn
     family-names: Falconbury
@@ -14,3 +15,14 @@ keywords:
   - intrusion detection
   - anomaly detection
   - machine learning
+references:
+  - type: data
+    title: "LoRaWAN ADR-abuse testbed: Seven-day benign baseline, 60 paired attack and honest episodes, and a 60-episode follow-up run"
+    authors:
+      - given-names: Wesley Shawn
+        family-names: Falconbury
+        orcid: "https://orcid.org/0000-0003-0719-0233"
+    year: 2026
+    version: "1.0.0"
+    doi: "10.5281/zenodo.25539587"
+    license: CC-BY-4.0
