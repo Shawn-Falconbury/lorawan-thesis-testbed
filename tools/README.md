@@ -9,6 +9,7 @@ variables so no absolute path or hardware serial is baked into the repo.
 | `build-stm32-fw.sh` | Build the STM32 B-L072Z firmware from the thesis fork, verifying Mechanism B is actually present in the submodule before building. |
 | `rak-recover.sh` | Watch for a RAK4631 in Nordic DFU mode and flash a DFU package. |
 | `rak-detect.sh` | Report which non-ST-Link USB serial devices appear, to diagnose a board that will not enumerate. |
+| `public-dataset/build_public_dataset.py` | Build the published copy of the run exports and stored results: device and gateway EUIs replaced by placeholders, home paths rewritten, then a leak scan by value. Reads the untracked value lists. |
 
 ## Environment variables
 
