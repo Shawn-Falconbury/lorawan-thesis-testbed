@@ -37,3 +37,4 @@ __pycache__/
 *.hex
 pipeline/roster.py
 tools/lab-serials.txt
+tools/lab-gateway-euis.txt

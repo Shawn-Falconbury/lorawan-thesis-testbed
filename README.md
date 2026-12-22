@@ -151,6 +151,7 @@ has an untracked home and a committed template:
 | `firmware/<board>/src/secrets.h` | OTAA credentials for one node | `secrets.h.example` |
 | `pipeline/roster.py` | Fleet DevEUIs | `roster.sample.py` |
 | `tools/lab-serials.txt` | Lab hardware serials, one per line | - |
+| `tools/lab-gateway-euis.txt` | Gateway EUIs, one per line | - |
 
 ```bash
 cp firmware/lilygo-t3v16/src/secrets.h.example firmware/lilygo-t3v16/src/secrets.h

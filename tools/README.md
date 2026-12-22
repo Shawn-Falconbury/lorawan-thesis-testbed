@@ -5,7 +5,7 @@ variables so no absolute path or hardware serial is baked into the repo.
 
 | Script | Purpose |
 |---|---|
-| `check-secrets.sh` | Pre-push gate. Fails if key values, personal identifiers or lab hardware serials are tracked. **Run before every push.** |
+| `check-secrets.sh` | Pre-push gate. Fails if key values, personal identifiers, lab hardware serials or gateway EUIs are tracked. **Run before every push.** |
 | `build-stm32-fw.sh` | Build the STM32 B-L072Z firmware from the thesis fork, verifying Mechanism B is actually present in the submodule before building. |
 | `rak-recover.sh` | Watch for a RAK4631 in Nordic DFU mode and flash a DFU package. |
 | `rak-detect.sh` | Report which non-ST-Link USB serial devices appear, to diagnose a board that will not enumerate. |

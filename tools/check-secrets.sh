@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # Pre-push gate for the LoRaWAN thesis testbed.
 #
-# Fails if key material, personal identifiers, or lab hardware serials are
-# TRACKED in this repository. Run before every push:
+# Fails if key material, personal identifiers, lab hardware serials, or gateway
+# EUIs are TRACKED in this repository. Run before every push:
 #
 #     tools/check-secrets.sh
 #
 # Exit 0 = clean, 1 = something must be removed before pushing,
-# 2 = a check could not run (untracked roster or serial list missing/empty), so the
+# 2 = a check could not run (an untracked value list missing/empty), so the
 # tree is NOT vouched for. Never treat 2 as a pass.
 #
 # It matches key *values*, not variable names -- main.cpp legitimately refers to
@@ -20,8 +20,8 @@ fail=0
 skip=0   # a check that could not run; exit 2 (DEC-074 follow-up)
 
 check () {
-  local label=$1 regex=$2 hits
-  hits=$(git ls-files -z -- ':!tools/check-secrets.sh' | xargs -0 grep -lE "$regex" 2>/dev/null || true)
+  local label=$1 regex=$2 flags=${3:--lE} hits
+  hits=$(git ls-files -z -- ':!tools/check-secrets.sh' | xargs -0 grep $flags "$regex" 2>/dev/null || true)
   if [ -n "$hits" ]; then
     printf 'FAIL  %s\n' "$label"
     printf '        %s\n' $hits
@@ -41,6 +41,10 @@ check 'OTAA root key values' 'nwkKey\[\] *= *\{ *0x|appKey\[\] *= *\{ *0x|NwkKey
 # sentinel, sample placeholders, synthetic payload bytes in a selftest, and a stock
 # gateway EUI in an upstream .example. Zero true positives. A gate that cries wolf is
 # one you learn to ignore; match secret VALUES, not shapes.
+#
+# CORRECTION 2026-12-22 (DEC-079): the "stock gateway EUI" in that list was not stock.
+# It was the spare gateway's real EUI. The conclusion stands -- match VALUES -- but the
+# value list had no gateway EUIs on it. The gateway EUI check below closes that.
 check 'DevEUI literals'      'devEUI *= *0x[0-9A-Fa-f]{16}|DevEUI=[0-9A-Fa-f]{16}'
 check 'personal email'       '@gmail\.com'
 check 'absolute home paths'  '/home/[a-z]+'
@@ -85,6 +89,34 @@ if [ -f "$SERIALS" ]; then
   fi
 else
   echo "SKIP  hardware serial values (list) - $SERIALS absent, cannot verify"
+  skip=1
+fi
+
+# --- Gateway EUIs, driven by the untracked list ------------------------------------
+# A gateway EUI identifies lab hardware just as a DevEUI does, and until 2026-12-22 no
+# check here covered one: the spare gateway's real EUI sat in
+# gateway/lr1302/global_conf.json.example and passed every run of this gate (DEC-079).
+# Gateway EUIs now live in the UNTRACKED tools/lab-gateway-euis.txt (gitignored), one
+# 16-hex EUI per line, '#' comments allowed. They are matched by VALUE, in either case
+# and in either byte order.
+GWEUIS="tools/lab-gateway-euis.txt"
+if [ -f "$GWEUIS" ]; then
+  GRAW=$(grep -vE '^[[:space:]]*(#|$)' "$GWEUIS" | sed 's/[[:space:]]//g')
+  if [ -z "$GRAW" ]; then
+    echo "SKIP  gateway EUI values (list) - $GWEUIS is empty, cannot verify"
+    skip=1
+  elif printf '%s\n' "$GRAW" | grep -qvE '^[0-9A-Fa-f]{16}$'; then
+    echo "SKIP  gateway EUI values (list) - $GWEUIS has a line that is not a 16-hex EUI, cannot verify"
+    skip=1
+  else
+    GPAT=$(for e in $GRAW; do
+             echo "$e"
+             echo "$e" | fold -w2 | tac | tr -d '\n'; echo
+           done | sort -u | paste -sd'|' -)
+    check 'gateway EUI values (list)' "$GPAT" -liE
+  fi
+else
+  echo "SKIP  gateway EUI values (list) - $GWEUIS absent, cannot verify"
   skip=1
 fi
 
