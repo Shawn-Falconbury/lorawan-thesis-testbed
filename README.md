@@ -191,3 +191,9 @@ GitHub's *Cite this repository* button, which reads [`CITATION.cff`](CITATION.cf
 
 Author: Wesley Shawn Falconbury -
 ORCID [0000-0003-0719-0233](https://orcid.org/0000-0003-0719-0233)
+
+## Acknowledgment
+
+Parts of the code, documentation and release tooling in this repository were written
+with the assistance of Claude (Anthropic). The author designed the experiments,
+reviewed and tested all code, and is responsible for its content.
